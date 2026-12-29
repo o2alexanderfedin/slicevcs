@@ -10,6 +10,7 @@ mod git_import;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
+mod ref_publication;
 
 mod projection;
 #[cfg(unix)]
@@ -31,6 +32,16 @@ enum Command {
     ProjectMount { mountpoint: std::path::PathBuf },
     /// Compare exact published native revisions as metadata-only JSONL (no checkout or payload reads).
     DiffRevisions { before: String, after: String, #[arg(long, default_value_t=1_000_000)] max_changes: u64 },
+    /// Read a local bookmark and its exact operation generation without snapshotting.
+    RefState { name: String },
+    /// Conditionally create or fast-forward a local bookmark in a trusted repository.
+    PublishRef {
+        name: String,
+        #[arg(long)] expected_operation: String,
+        #[arg(long)] expected_head: String,
+        #[arg(long)] target: String,
+        #[arg(long)] request_id: String,
+    },
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
     #[cfg(unix)]
     MountRevision { commit_id: String, mountpoint: std::path::PathBuf },
@@ -112,6 +123,22 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 at = at.checked_add(bytes.len() as u64).ok_or_else(|| user_error("Offset overflow"))?;
                 remaining -= bytes.len() as u64;
             }
+            Ok(())
+        }
+        Command::RefState { name } => {
+            let workspace = helper.load_workspace()?;
+            let result = ref_publication::state(workspace.repo_loader(), &name).await.map_err(user_error)?;
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &result).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
+            Ok(())
+        }
+        Command::PublishRef { name, expected_operation, expected_head, target, request_id } => {
+            let workspace = helper.load_workspace()?;
+            let result = ref_publication::publish(workspace.repo_loader(), name, expected_operation, expected_head, target, request_id).await.map_err(user_error)?;
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &result).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::DiffRevisions { before, after, max_changes } => {
