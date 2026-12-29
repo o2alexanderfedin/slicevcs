@@ -47,7 +47,7 @@ PACKSTATS
 grep -q '^IMPORT_COMPLETE:' logs/import.log
 test ! -e native/.git
 if [[ "${PACKED_TREES:-0}" == 1 ]];then
-  grep -qx "version=3" native/.jj/repo/store/slicevcs-format
+  grep -qx "version=4" native/.jj/repo/store/slicevcs-format
   test -s native/.jj/repo/store/packed-tree-index
   test -s native/.jj/repo/store/packed-tree-data
   test "$(find native/.jj/repo/store/trees -type f | wc -l)" -eq 1
@@ -75,7 +75,7 @@ for p in sorted(store.iterdir()):
 chunk_components={}
 for p in sorted((store/"slice-chunks").iterdir()):
     chunk_components[p.name]={"allocated":du(p,"-sB1"),"apparent":du(p,"-sb")}
-summary={"git_pack_summary":json.loads(Path("logs/git-pack-summary.json").read_text()),"chunk_store_components":chunk_components,"storage_mode":"tree-arena-v1" if (store/"packed-tree-index").is_file() else "legacy-simple", "git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
+summary={"git_pack_summary":json.loads(Path("logs/git-pack-summary.json").read_text()),"chunk_store_components":chunk_components,"storage_mode":"tree-arena-binary-v1" if (store/"packed-tree-index").is_file() else "legacy-simple", "git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
     "git_reextracted_apparent_bytes":du("slicefs.git","-sb"),
     "native_total_allocated_bytes":du(native,"-sB1"),"native_total_apparent_bytes":du(native,"-sb"),
     "native_store_allocated_bytes":du(store,"-sB1"),"native_store_apparent_bytes":du(store,"-sb"),

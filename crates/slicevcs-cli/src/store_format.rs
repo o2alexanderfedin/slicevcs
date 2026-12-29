@@ -4,7 +4,7 @@ use std::{fs, io::{self, Read, Write}, path::Path};
 
 const MARKER: &str = "slicevcs-format";
 const FORMAT: &[u8] = b"slicevcs\nversion=1\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48\ngc=disabled\n";
-const PACKED_FORMAT: &[u8] = b"slicevcs\nversion=3\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48+tree-arena-v1\ngc=disabled\n";
+const PACKED_FORMAT: &[u8] = b"slicevcs\nversion=4\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48+tree-arena-binary-v1\ngc=disabled\n";
 const DIRS: &[&str] = &["slice-chunks", "commits", "trees", "files", "symlinks", "conflicts"];
 
 fn invalid(reason: impl Into<String>) -> io::Error {

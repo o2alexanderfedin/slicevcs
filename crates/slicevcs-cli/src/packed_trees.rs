@@ -5,8 +5,8 @@
 use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Seek,SeekFrom,Write},path::{Path,PathBuf},sync::Mutex};
 use jj_core::{backend::{Tree,TreeId},content_hash::blake2b_hash,object_id::ObjectId};
 use chunk_store::ChunkStore;
-const MAGIC:&[u8]=b"SVCS-TREE-ARENA-INDEX-V1\n";
-const PACK_MAGIC:&[u8]=b"SVCS-TREE-ARENA-DATA-V1\n";
+const MAGIC:&[u8]=b"SVCS-TREE-ARENA-INDEX-V2\n";
+const PACK_MAGIC:&[u8]=b"SVCS-TREE-ARENA-DATA-V2\n";
 const RECORD:usize=64+8+8+16;
 const MAX_RECORDS:u64=1_000_000;
 const MAX_TREE:u64=256*1024*1024;
@@ -168,6 +168,39 @@ mod tests{
         record[0]=1;
         f.write_all(&record).unwrap();f.sync_all().unwrap();
         assert!(PackedTrees::load(d.path()).is_err());
+    }
+    #[test]
+    fn arena_child_process(){
+        let Some(root)=std::env::var_os("SLICEVCS_ARENA_TEST_ROOT") else{return};
+        let root=PathBuf::from(root);
+        let start:u8=std::env::var("SLICEVCS_ARENA_TEST_START").unwrap().parse().unwrap();
+        let chunks=ChunkStore::open(&root.join(format!("child-chunks-{start}")),chunk_store::Options::default()).unwrap();
+        let a=PackedTrees::load(&root).unwrap();
+        for n in start..start+20{
+            let t=tree(n);let id=a.write(&chunks,&t).unwrap();
+            assert_eq!(a.read(&chunks,&id).unwrap(),t);
+        }
+    }
+    #[test]
+    fn independent_processes_serialize_overlapping_appends(){
+        let d=tempfile::tempdir().unwrap();
+        let _=PackedTrees::init(d.path()).unwrap();
+        let exe=std::env::current_exe().unwrap();
+        let child=|start:u8|std::process::Command::new(&exe)
+            .args(["--exact","packed_trees::tests::arena_child_process","--nocapture"])
+            .env("SLICEVCS_ARENA_TEST_ROOT",d.path())
+            .env("SLICEVCS_ARENA_TEST_START",start.to_string())
+            .spawn().unwrap();
+        let mut a=child(10);let mut b=child(20);
+        assert!(a.wait().unwrap().success());
+        assert!(b.wait().unwrap().success());
+        let arena=PackedTrees::load(d.path()).unwrap();
+        let chunks=ChunkStore::open(&d.path().join("verify-chunks"),chunk_store::Options::default()).unwrap();
+        assert_eq!(arena.cache.lock().unwrap().entries.len(),30);
+        for n in 10..40{
+            let t=tree(n);let id=crate::gitlink_tree::id_for(&t);
+            assert_eq!(arena.read(&chunks,&id).unwrap(),t);
+        }
     }
     #[test]
     fn orphan_suffix_is_retained_and_truncated_data_is_rejected(){
