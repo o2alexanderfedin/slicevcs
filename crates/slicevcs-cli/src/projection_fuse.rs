@@ -34,10 +34,9 @@ fn invalid(msg: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput,
 fn missing() -> io::Error { io::Error::new(io::ErrorKind::NotFound, "unknown projected inode") }
 fn kind(value: &TreeValue) -> io::Result<FileType> {
     match value {
-        TreeValue::Tree(_) => Ok(FileType::Directory),
+        TreeValue::Tree(_) | TreeValue::GitSubmodule(_) => Ok(FileType::Directory),
         TreeValue::File { .. } => Ok(FileType::RegularFile),
         TreeValue::Symlink(_) => Ok(FileType::Symlink),
-        _ => Err(io::Error::new(io::ErrorKind::Unsupported, "git submodule not projected by this proof")),
     }
 }
 impl Fs {
@@ -60,12 +59,11 @@ impl Fs {
     }
     fn attr(&self, node: &Node, ino: INodeNo) -> io::Result<FileAttr> {
         let (size, perm, nlink, kind) = match self.value(node)? {
-            TreeValue::Tree(_) => (0, 0o555, 2, FileType::Directory),
+            TreeValue::Tree(_) | TreeValue::GitSubmodule(_) => (0, 0o555, 2, FileType::Directory),
             TreeValue::File { id, executable, .. } =>
                 (self.view.reader(&id)?.len(), if executable {0o555} else {0o444}, 1, FileType::RegularFile),
             TreeValue::Symlink(id) => (futures::executor::block_on(self.view.store.read_symlink(&node.path, &id))
                 .map_err(io::Error::other)?.len() as u64, 0o777, 1, FileType::Symlink),
-            _ => return Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported projected node")),
         };
         Ok(FileAttr { ino, size, blocks: size.div_ceil(512), atime: UNIX_EPOCH, mtime: UNIX_EPOCH,
             ctime: UNIX_EPOCH, crtime: UNIX_EPOCH, kind, perm, nlink, uid: self.uid, gid: self.gid,
@@ -91,10 +89,17 @@ impl Fs {
         Ok(out)
     }
     fn list(&self, node: &Node) -> io::Result<Vec<(INodeNo, FileType, String)>> {
-        let TreeValue::Tree(id) = self.value(node)? else { return Err(invalid("not a directory")); };
-        let tree = futures::executor::block_on(self.view.store.get_tree(node.path.clone(), &id)).map_err(io::Error::other)?;
+        let value=self.value(node)?;
         let parent = Node {root: node.root.clone(), path: node.path.parent().unwrap_or(RepoPath::root()).to_owned()};
         let mut entries = vec![(self.inode(node), FileType::Directory, ".".into()), (self.inode(&parent), FileType::Directory, "..".into())];
+        let id = match value {
+            TreeValue::Tree(id)=>id,
+            // Gitlinks are directories exactly as an uninitialized Git submodule.
+            // The external commit ID is stored in the native tree; never fetch or invent its contents.
+            TreeValue::GitSubmodule(_)=>return Ok(entries),
+            _=>return Err(invalid("not a directory")),
+        };
+        let tree = futures::executor::block_on(self.view.store.get_tree(node.path.clone(), &id)).map_err(io::Error::other)?;
         for e in tree.entries_non_recursive() {
             let name = e.name().to_fs_name().map_err(io::Error::other)?;
             let child = Node { root: node.root.clone(), path: node.path.join(e.name()) };
@@ -134,7 +139,7 @@ impl Filesystem for Fs {
     }
     fn opendir(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
         let result = (|| { let node = self.node(ino)?;
-            if !matches!(self.value(&node)?, TreeValue::Tree(_)) { return Err(invalid("not a directory")); }
+            if !matches!(self.value(&node)?, TreeValue::Tree(_) | TreeValue::GitSubmodule(_)) { return Err(invalid("not a directory")); }
             let mut i = self.index.lock().unwrap();
             i.next_dir += 1;
             let fh = i.next_dir;
