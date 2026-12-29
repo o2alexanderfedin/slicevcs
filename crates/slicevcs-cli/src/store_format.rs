@@ -81,6 +81,20 @@ mod tests {
         assert_eq!(fs::read(t.path().join(MARKER)).unwrap(), FORMAT);
     }
     #[test]
+    fn packed_marker_requires_index_and_legacy_rejects_it() {
+        let t=tempdir().unwrap();
+        for name in DIRS{fs::create_dir(t.path().join(name)).unwrap();}
+        assert!(publish_packed(t.path()).is_err());
+        fs::write(t.path().join(crate::packed_trees::INDEX),b"fixture").unwrap();
+        publish_packed(t.path()).unwrap();
+        assert!(validate(t.path()).unwrap());
+        fs::remove_file(t.path().join(crate::packed_trees::INDEX)).unwrap();
+        assert!(validate(t.path()).is_err());
+        let v1=tempdir().unwrap();initialized(v1.path());
+        fs::write(v1.path().join(crate::packed_trees::INDEX),b"unexpected").unwrap();
+        assert!(validate(v1.path()).is_err());
+    }
+    #[test]
     fn incomplete_and_unknown_are_rejected_without_mutation() {
         let t = tempdir().unwrap();
         assert!(validate(t.path()).is_err());

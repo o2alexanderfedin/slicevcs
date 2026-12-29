@@ -126,4 +126,17 @@ mod tests{
         f.write_all(b"incomplete").unwrap();f.sync_all().unwrap();
         assert!(PackedTrees::load(t.path()).is_err());
     }
+    #[test]
+    fn checksum_corruption_is_not_silently_accepted(){
+        let d=tempfile::tempdir().unwrap();
+        let p=d.path().join(INDEX);
+        let _=PackedTrees::init(d.path()).unwrap();
+        let mut f=OpenOptions::new().append(true).open(&p).unwrap();
+        let mut record=[0u8;RECORD];
+        let digest=blake2b_hash(&record[..97]);
+        record[97..].copy_from_slice(&digest[..16]);
+        record[0]=1; // mutate data without its checksum
+        f.write_all(&record).unwrap();f.sync_all().unwrap();
+        assert!(PackedTrees::load(d.path()).is_err());
+    }
 }
