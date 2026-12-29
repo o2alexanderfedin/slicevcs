@@ -17,10 +17,11 @@ or installing tools. Normal Git commands or a GitFlow implementation both work.
 
 All changes go through pull requests. The trusted base workflow validates
 the source/target route and posts a target-specific check (`gitflow/main`
-or `gitflow/develop`) on the proposed commit. Configure GitHub branch
-protection for both branches: require PRs and their respective status check;
-disable force pushes and deletion; apply protections to administrators.
-Do not enable a bypass for ordinary development. The check validates branch
+or `gitflow/develop`) on the proposed commit. GitHub branch protection is not enforced on this private repository under
+the current account tier. Follow the route check and PR convention regardless;
+do not bypass the validation workflow. When server-side enforcement becomes
+available, require the respective status check and pull requests, disable
+force pushes and deletion, and apply the protection to administrators. The check validates branch
 routing, not code quality. Product CI gates and any additional required tests
 remain separate and must pass before merge. Keep this private repository
 private.
