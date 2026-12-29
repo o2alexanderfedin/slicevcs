@@ -93,14 +93,17 @@ from pathlib import Path
 oid,mirror,mount=sys.argv[1:]
 start=time.monotonic(); root=Path(mount)
 raw=subprocess.check_output(["git",f"--git-dir={mirror}","ls-tree","-r","-z",oid])
-expected={}; dirs=set()
+expected={}; dirs=set(); gitlinks={}
 for ent in raw.split(b"\0"):
  if not ent:continue
  header,name=ent.split(b"\t",1)
  mode,typ,hashid=header.decode().split()
  path=name.decode("utf-8")
- assert typ=="blob",f"unsupported projected Gitlink {path}"
- expected[path]=(mode,hashid)
+ if mode=="160000" and typ=="commit":
+  gitlinks[path]=hashid; dirs.add(path)
+ else:
+  assert typ=="blob",f"unsupported projected type {path}: {typ}"
+  expected[path]=(mode,hashid)
  for p in Path(path).parents:
   if str(p)!=".":dirs.add(p.as_posix())
 actual=set(); actual_dirs=set(); total=0
@@ -113,6 +116,9 @@ for directory,subdirs,files in os.walk(root,followlinks=False):
  for name in files:actual.add((p/name).relative_to(root).as_posix())
 assert actual==set(expected),(len(actual),len(expected),list(actual^set(expected))[:5])
 assert actual_dirs==dirs
+for path in gitlinks:
+ q=root/path
+ assert q.is_dir() and not q.is_symlink() and not any(q.iterdir()),path
 for path,(mode,hashid) in expected.items():
  q=root/path;st=q.lstat()
  if mode=="120000":
@@ -126,8 +132,8 @@ for path,(mode,hashid) in expected.items():
    for data in iter(lambda:f.read(1024*1024),b""):h.update(data)
  assert h.hexdigest()==hashid,path
  total+=size
-print(json.dumps(dict(commit=oid,files=len(expected),directories=len(dirs),logical_bytes=total,seconds=time.monotonic()-start,verification="PASS")))
+print(json.dumps(dict(commit=oid,files=len(expected),directories=len(dirs),gitlinks=len(gitlinks),logical_bytes=total,seconds=time.monotonic()-start,verification="PASS")))
 PY
 done
-echo 'CORPUS_FUSE_PASS: historical root, prior release and head exact file bytes/modes/symlinks through actual FUSE'
+echo 'CORPUS_FUSE_PASS: historical root, prior release and head exact file bytes/modes/symlinks and empty uninitialized Gitlink directories through actual FUSE'
 echo 'CORPUS_PASS: all frozen Git history imported and independently verified'

@@ -7,6 +7,7 @@ mod backend;
 mod store_format;
 mod git_source;
 mod git_import;
+mod gitlink_tree;
 
 mod projection;
 #[cfg(unix)]

@@ -31,7 +31,8 @@ PY
 printf 'build/\nbin/app\n' > source/.gitignore
 git -C source add .gitignore src build.sh current
 git -C source add -f build bin/app
-git -C source commit -qm 'initial workspace including ignored binaries'
+git -C source update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,external-dependency
+git -C source commit -qm 'initial workspace including ignored binaries and Gitlink'
 A=$(git -C source rev-parse HEAD)
 git -C source switch -qc feature
 printf 'feature\n' > source/src/feature
@@ -50,6 +51,7 @@ p.write_bytes(b)
 PY
 git -C source add src
 git -C source add -f build/a.bin bin/app
+git -C source update-index --cacheinfo 160000,2222222222222222222222222222222222222222,external-dependency
 git -C source commit -qm 'changed source and generated binaries'
 git -C source merge -q --no-ff feature -m 'merge'
 C=$(git -C source rev-parse HEAD)
@@ -93,10 +95,14 @@ git --git-dir=../mirror.git cat-file blob "$A:bin/app" > ../old-app.expected
 cmp ../mount/bin/app ../old-app.expected
 test "$(readlink ../mount/current)" = src/main
 test "$(../mount/bin/app)" = fixture-v1
+test -d ../mount/external-dependency
+test -z "$(ls -A ../mount/external-dependency)"
 "$BIN" new main
 cmp ../mount/build/a.bin ../source/build/a.bin
 cmp ../mount/bin/app ../source/bin/app
 test "$(../mount/bin/app)" = fixture-v2
+test -d ../mount/external-dependency
+test -z "$(ls -A ../mount/external-dependency)"
 test -x ../mount/bin/app
 echo 'GIT_FIXTURE_FUSE_PASS: binary bytes, executable mode/output, symlink and historical root switch'
 cd ../imported

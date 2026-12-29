@@ -1,6 +1,6 @@
 //! Jujutsu backend adapter. File content is native SliceFS; metadata uses the
 //! pinned interim SimpleBackend until the production metadata milestone.
-use std::{fmt, io, path::Path, pin::Pin, sync::Arc, time::SystemTime};
+use std::{fmt, io, path::{Path, PathBuf}, pin::Pin, sync::Arc, time::SystemTime};
 use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::BoxStream};
 use jj_core::object_id::ObjectId;
@@ -21,6 +21,7 @@ fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError
 pub(crate) struct SliceBackend {
     meta: SimpleBackend,
     pub(crate) chunks: Arc<ChunkStore>,
+    path: PathBuf,
 }
 impl fmt::Debug for SliceBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -36,14 +37,14 @@ impl SliceBackend {
             .map_err(BackendInitError::new)?;
         chunks.sync().map_err(BackendInitError::new)?;
         crate::store_format::publish(path).map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks) })
+        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned() })
     }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
         crate::store_format::validate(path).map_err(BackendLoadError::new)?;
         let chunk_path = path.join("slice-chunks");
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks) })
+        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned() })
     }
 }
 
@@ -106,8 +107,14 @@ impl Backend for SliceBackend {
     async fn read_copy(&self, id: &CopyId) -> BackendResult<CopyHistory> { self.meta.read_copy(id).await }
     async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.meta.write_copy(c).await }
     async fn get_related_copies(&self, id: &CopyId) -> BackendResult<Vec<RelatedCopy>> { self.meta.get_related_copies(id).await }
-    async fn read_tree(&self, p: &RepoPath, id: &TreeId) -> BackendResult<Tree> { self.meta.read_tree(p,id).await }
-    async fn write_tree(&self, p: &RepoPath, t: &Tree) -> BackendResult<TreeId> { self.meta.write_tree(p,t).await }
+    async fn read_tree(&self, p: &RepoPath, id: &TreeId) -> BackendResult<Tree> {
+        if let Some(tree) = crate::gitlink_tree::read(&self.path, id).map_err(other)? { return Ok(tree); }
+        self.meta.read_tree(p,id).await
+    }
+    async fn write_tree(&self, p: &RepoPath, t: &Tree) -> BackendResult<TreeId> {
+        if crate::gitlink_tree::contains_gitlink(t) { return crate::gitlink_tree::write(&self.path, t).map_err(other); }
+        self.meta.write_tree(p,t).await
+    }
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit> { self.meta.read_commit(id).await }
     async fn write_commit(&self, c: Commit, sign: Option<&mut SigningFn>) -> BackendResult<(CommitId, Commit)> { self.meta.write_commit(c,sign).await }
     fn get_copy_records(&self, p: Option<&[RepoPathBuf]>, root: &CommitId, head: &CommitId) -> BackendResult<BoxStream<'_,BackendResult<CopyRecord>>> {

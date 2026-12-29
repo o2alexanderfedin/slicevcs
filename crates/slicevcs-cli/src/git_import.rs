@@ -256,7 +256,7 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
     let mut raw_file=File::open(path.join("metadata.bin"))?;
     let mut raw_offset=0u64;let mut meta=BTreeMap::new();
     let mut source_buf=[0u8;64*1024];let mut native_buf=[0u8;64*1024];
-    let mut blobs=0u64;let mut blob_bytes=0u64;let mut tree_count=0;let mut commit_count=0;
+    let mut blobs=0u64;let mut blob_bytes=0u64;let mut tree_count=0;let mut commit_count=0;let mut gitlinks=0u64;
     for id in &ids{
         let (kind,size)=batch.begin(id)?;
         let rec=record(&manifest.objects,id)?;
@@ -289,7 +289,9 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
             if raw!=saved{return Err(invalid("original Git metadata bytes mismatch").into())}
             raw_offset=end;
             if kind==Kind::Tree{
-                let expected=expected_tree(&parse_tree(&raw)?,&manifest.objects)?;
+                let parsed=parse_tree(&raw)?;
+                gitlinks+=parsed.iter().filter(|item|item.mode==0o160000).count() as u64;
+                let expected=expected_tree(&parsed,&manifest.objects)?;
                 let tree=store.get_tree(RepoPathBuf::root(),&tree_id(rec)?).await?;
                 if tree.data()!=&expected{return Err(invalid("native tree entries/modes mismatch").into())}
                 tree_count+=1;
@@ -309,7 +311,7 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
     if refs!=mirror.refs()? || head!=mirror.head()? || head_symbolic!=mirror.head_symbolic()? || ids!=mirror.reachable_objects(&refs)?{
         return Err(invalid("Git source changed during verification").into())
     }
-    println!("VERIFY_PASS: blobs={blobs} blob_bytes={blob_bytes} trees={tree_count} commits={commit_count} refs={} raw_metadata_bytes={raw_offset} elapsed_seconds={:.6}",manifest.refs.len(),start.elapsed().as_secs_f64());
+    println!("VERIFY_PASS: blobs={blobs} blob_bytes={blob_bytes} trees={tree_count} commits={commit_count} refs={} raw_metadata_bytes={raw_offset} gitlink_entries={gitlinks} elapsed_seconds={:.6}",manifest.refs.len(),start.elapsed().as_secs_f64());
     Ok(())
 }
 pub(crate) async fn verify(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,repo_path:&Path)->Result<()>{
