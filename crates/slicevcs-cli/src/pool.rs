@@ -179,6 +179,44 @@ fn validate_engine_readonly(chunks: &Path)->io::Result<()> {
     Ok(())
 }
 
+
+#[cfg(unix)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayBinding {
+    pub pool:PathBuf, pub store:PathBuf, pub pool_id:String, pub repo_id:String,
+}
+// Caller must hold an immutable or exclusive pool lease. Recheck membership
+// and reject a staging directory in the pool or any registered workspace.
+// Never make local staging part of a tracked native workspace.
+#[cfg(unix)]
+pub(crate) fn overlay_binding(repo:&Path, overlay:&Path)->io::Result<OverlayBinding> {
+    let store=repo.join("store").canonicalize()?;
+    let link:Link=read_json(&store.join(LINK))?;
+    if link.store!=store || !id_ok(&link.pool_id)||!id_ok(&link.repo_id)||link.version!=1 {
+        return Err(invalid("invalid pooled overlay binding"));
+    }
+    if read_pool(&link.pool)?.id!=link.pool_id ||
+        read_json::<Link>(&link.pool.join(MEMBERS).join(&link.repo_id))?!=link {
+        return Err(invalid("overlay pool membership changed"));
+    }
+    let disjoint=|p:&Path| -> io::Result<()> {
+        if p.starts_with(overlay)||overlay.starts_with(p){return Err(invalid("overlay directory must be disjoint from the pool and all registered workspaces"));}
+        Ok(())
+    };
+    disjoint(&link.pool)?;
+    for entry in fs::read_dir(link.pool.join(MEMBERS))? {
+        let entry=entry?;
+        let member:Link=read_json(&entry.path())?;
+        if member.version!=1||member.pool!=link.pool||member.pool_id!=link.pool_id||
+            !id_ok(&member.repo_id)||entry.file_name().as_os_str()!=std::ffi::OsStr::new(&member.repo_id) {
+            return Err(invalid("invalid registered pool member"));
+        }
+        disjoint(workspace_root(&member.store)?)?;
+    }
+    Ok(OverlayBinding{pool:link.pool,store,pool_id:link.pool_id,repo_id:link.repo_id})
+}
+
 #[cfg(all(test,unix))]
 mod tests {
     use super::*;

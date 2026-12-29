@@ -102,3 +102,55 @@ mounts. It confirms exclusive admission resumes after all unmounts. Unit
 fixtures also exercise shared read admission, missing-lock failure without
 repair, rejected mutations, and detached streams retaining the read lease.
 These are new unqualified gates, not measured or shipped behavior.
+
+## Local staging over the immutable pooled base
+
+A staging workspace has a private mode-0700 directory outside the pool and
+every registered native workspace. The following commands must be run from the
+native member repository, not the staging directory:
+
+```sh
+slicevcs overlay-init FULL_NATIVE_COMMIT_ID /private/workspace-a
+slicevcs overlay-put /private/workspace-a src/main.rs /local-edits/main.rs
+slicevcs overlay-read /private/workspace-a src/main.rs
+slicevcs overlay-delete /private/workspace-a src/obsolete.rs
+```
+
+These are explicit staging commands, not a writable FUSE mount. Two staging
+directories can use the same base revision and stage independently while a
+read-only pooled mount remains active. Each open takes only shared pool
+admission and a separate nonblocking per-overlay process lock. Initialization
+and subsequent opens bind the directory to its canonical path, exact native
+base commit, pool ID and repository ID. The base must still be reachable from
+the published repository operation. An unchanged regular file is range-read
+from the base; a staged regular file is read from its private local record;
+a staged tombstone hides it.
+
+A put streams only the supplied replacement file to a private sibling temporary
+file, syncs its bytes, atomically renames that full record, and syncs the record
+directory. Newly created directories are also synced through their parents.
+A deletion is a two-byte tombstone. Atomicity is per path, not a transaction
+across multiple staged paths. The record header preserves (or explicitly sets)
+the executable bit; new files default to non-executable. Only UTF-8
+repository-relative regular file paths (components up to 120 bytes) with
+existing base parents are accepted; no new directory, symlink, rename, chmod
+outside the supported executable flag, or conflict-tree support. Do not edit
+the staging record directory directly. It is not a second physical checkout,
+does not change the shared chunk store or commit graph, does not deduplicate
+staged payloads, and is not production isolation against hostile processes.
+
+Publication is deliberately **not implemented**. It must release all shared
+leases before attempting exclusive admission (never upgrade in-place), acquire
+an exclusive admission and appropriate repository transaction, verify the
+repository identity and originally recorded base/expected ref against current
+state, and either create a new validated commit or fail without discarding
+private records. A mounted shared reader will still block publication under
+the present conservative lease policy. The per-overlay staging record must
+remain intact until a durable successful publication has been verified.
+
+`tests/pooled_overlay.sh` reuses the pooled repository fixture, holds an actual
+immutable FUSE mount while two independent staging commands rendezvous at
+separate FIFOs after acquisition, and verifies isolated staged bytes, range
+reads, tombstones, member binding, no full checkout, base file integrity and
+unchanged pool/repository file manifests. The new Rust code and mounted fixture
+require qualification before the facility is described as supported.
