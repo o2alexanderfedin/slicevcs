@@ -77,14 +77,13 @@ native SliceVCS repository today.
 The repository tracks the implementation in
 [epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1).
 See [product foundation PR #17](https://github.com/o2alexanderfedin/slicevcs/pull/17)
-for the current implementation branch and its validation status. The branch's
-`docs/architecture.md` records the architecture and acceptance gates.
+for the qualification evidence. [Architecture](docs/architecture.md) records the architecture and acceptance gates.
 Features not in a qualified release are not represented as shipped.
 
 ## Build the current development implementation
 
 Development is initially on Linux x86-64 with Rust 1.100.0. The initial
-product CLI is on `develop` after the foundation qualification.
+product CLI is available on the release line after the foundation qualification.
 
 Clone the three repositories into sibling directories. The pinned dependency
 revisions currently used by the implementation are:
@@ -96,7 +95,7 @@ git clone https://github.com/o2alexanderfedin/slicefs.git
 git -C jj checkout 7c41378fabc3603d72c4b77fc3ab77cc0aab1412
 git -C slicefs checkout b09850e4621a3a94cf9fba5961dbd458a0e74359
 cd slicevcs
-git switch develop
+git switch main  # release source; develop contains ongoing work
 cargo build --locked -p slicevcs
 cargo test --locked -p slicevcs
 ```

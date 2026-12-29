@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/slicevcs-cli"]
+exclude = ["experiments/jj-backend"]
 
 [patch.crates-io]
 fuser = { path = "../slicefs/vendor/fuser" }

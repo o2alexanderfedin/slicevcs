@@ -1,24 +1,29 @@
-# First release gate
+# SliceVCS 0.1.0 pre-alpha release gate
 
-SliceVCS 0.1.0 is planned as the first **private pre-alpha** release,
-Linux x86-64 GNU only. It is not a stable VCS or production release.
+The first release targets Linux x86-64 GNU. It is an early development
+release, not a stable VCS or production filesystem.
 
-Before publishing:
-1. Qualify and merge the product foundation and isolated experiment to develop.
-2. Commit the actual resolved Cargo.lock from the successful foundation run;
-   verify all pinned dependency revisions and the declared dual license.
-3. Open a release/0.1.0 PR to main, check GitFlow and exact qualified code.
-   Do not promote unverified implementation.
-4. Run the manual release candidate workflow on main with the exact main commit,
-   version 0.1.0, and publish=false. The release build uses --locked, actual
-   Linux FUSE tests and immutable source pins, then produces archive, SHA256SUMS,
-   build information and dependency notice inventory. Review dependency notices
-   and the raw test artifact; resolve any missing license obligations before
-   distribution. This inventory is not by itself a legal compliance audit.
-5. With the exact tested main commit and candidate provenance, run the workflow
-   with publish=true (it repeats all release qualification). It creates an
-   explicitly private GitHub prerelease and refuses to overwrite an existing
-   version. Verify GitHub assets and checksum; backmerge main into develop.
+1. Qualify and merge the product foundation and isolated experiment in develop.
+2. Commit the actual resolved Cargo.lock and verify pinned dependency revisions.
+3. Create release/0.1.0 from qualified develop, validate the GitFlow route
+   and merge to main. No unverified functional code may be promoted.
+4. Build the exact main commit with `cargo build --locked --release -p slicevcs`,
+   run locked release-mode unit tests and actual read-only Linux FUSE integration
+   checks (`scripts/release/verify-mounted.sh`) in the trusted isolated
+   self-hosted environment. The public repository does not run untrusted
+   pull-request code on a personal runner. Release qualification is orchestrated
+   separately by the maintainers in a trusted runner repository; no credentials
+   or infrastructure logs are published here.
+5. Run `cargo metadata --locked --format-version 1` and the packaging
+   script `scripts/release/package.py` with the exact source commit,
+   qualified binary, metadata, and FUSE_PASS log. The archive includes
+   licenses, exact dependency inventory/notice files and build information;
+   verify the SHA-256 and review license obligations before distribution.
+6. Publish the actual verified candidate as GitHub prerelease v0.1.0 with
+   matching commit and assets; do not overwrite a version or publish an
+   empty/source-only release as a qualified binary. Backmerge main to develop.
 
-The workflow requires the Mac Pro dispatcher job-local nested Docker daemon,
-device access and the FUSE mount gate. No fallback to CLI-only validation.
+The previous private-repository release-dispatch workflow is intentionally
+not active in this public repository. The same test and packaging scripts are
+used by the trusted release runner rather than opening a personal self-hosted
+runner to public repository jobs.
