@@ -1,0 +1,22 @@
+[package]
+name = "slicevcs-bridge-spike"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+async-trait = "=0.1.89"
+clap = { version = "4.6.1", features = ["derive"] }
+futures = "=0.3.32"
+jj-cli = { path = "../../../jj/cli", default-features = false }
+jj-lib = { path = "../../../jj/lib", default-features = false }
+jj-core = { path = "../../../jj/core" }
+jj-simple-stores = { path = "../../../jj/simple-stores" }
+slicefs = { path = "../../../slicefs/crates/slicefs" }
+chunk-store = { path = "../../../slicefs/crates/chunk-store" }
+slicefs-traits = { path = "../../../slicefs/crates/slicefs-traits" }
+
+[patch.crates-io]
+fuser = { path = "../../../slicefs/vendor/fuser" }
