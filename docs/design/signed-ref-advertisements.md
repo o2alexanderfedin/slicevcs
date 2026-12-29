@@ -46,10 +46,12 @@ not change the target is rejected. Repository/root identities must be
 allocated through trusted repository configuration; these are not values
 inferred from a peer's supplied content hash.
 
-For signing use the canonical bytes returned by
-`Advertisement::signing_bytes()` with the project's pinned Jujutsu
-`SigningBackend`/OpenSSH SSH-signature backend; attach only its detached
-signature via `to_wire()`. This intentionally reuses OpenSSH rather than
+Use `sign_ssh_advertisement()` with a trusted absolute executable and key
+path, or pass the canonical bytes returned by
+`Advertisement::signing_bytes()` to the project's pinned Jujutsu
+`SigningBackend`/OpenSSH SSH-signature backend and attach its detached
+signature via `to_wire()`. The verifier checks the claimed key independently.
+This intentionally reuses OpenSSH rather than
 implementing cryptography or adding an unreviewed dependency. The pinned
 backend uses SSH signature namespace `git`; the distinct signed SliceVCS
 domain/version prevents treating ordinary signed commits as advertisements.
@@ -75,7 +77,9 @@ cannot be accepted. Deletion preserves a sequence tombstone; recreating a
 name does not reset sequence. Exact retries are rejected at this layer;
 idempotent acknowledgement requires durable request/receipt state in #15.
 Conflicting valid updates are only competing proposals until a publisher
-commits one.
+commits one. A verified proposal retains the authenticated advertisement
+and both previous and next state, so the future publisher can retain
+authenticated identity alongside the transition in its audit record.
 
 This implementation has no transport, persistent registry, durable sequence
 store or transaction, authenticated fetch or chunk access, peer discovery,

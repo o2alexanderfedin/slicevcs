@@ -277,10 +277,12 @@ impl TrustedGrant {
 /// completed publication. Consume only inside a durable conditional commit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedTransition {
+    advertisement: Advertisement,
     previous: State,
     next: State,
 }
 impl VerifiedTransition {
+    pub fn advertisement(&self) -> &Advertisement { &self.advertisement }
     pub fn previous(&self) -> &State { &self.previous }
     pub fn next(&self) -> &State { &self.next }
 }
@@ -299,8 +301,30 @@ fn verify_with(
     authenticate(&ad, sig)?;
     if current.sequence.checked_add(1) != Some(ad.sequence) { return Err(Error::StaleSequence); }
     if current.target != ad.expected { return Err(Error::StaleTarget); }
-    let next = State::new(ad.scope, ad.sequence, ad.target)?;
-    Ok(VerifiedTransition { previous: current.clone(), next })
+    let next = State::new(ad.scope.clone(), ad.sequence, ad.target)?;
+    Ok(VerifiedTransition { advertisement: ad, previous: current.clone(), next })
+}
+
+/// Sign an advertisement with the pinned Jujutsu/OpenSSH backend. Executable
+/// and key paths are local trusted configuration, not peer-controlled data.
+/// The receiving verifier independently checks that the real signing key is
+/// the claimed and trusted fingerprint.
+pub fn sign_ssh_advertisement(
+    advertisement: &Advertisement,
+    ssh_keygen: &Path,
+    key_file: &Path,
+) -> Result<Vec<u8>, Error> {
+    if !ssh_keygen.is_absolute() || !key_file.is_absolute() {
+        return Err(Error::Unauthorized);
+    }
+    let backend = SshBackend::new(
+        ssh_keygen.as_os_str().to_owned(),
+        None,
+        None,
+        Some(key_file.as_os_str().to_owned()),
+    );
+    let signature = backend.sign(&advertisement.signing_bytes(), None).map_err(|_| Error::BadSignature)?;
+    advertisement.to_wire(&signature)
 }
 
 /// Verify with the pinned Jujutsu/OpenSSH signing backend (not the Jujutsu
@@ -477,25 +501,20 @@ mod tests {
         let grant = TrustedGrant::new(scope.clone(), ACTOR.into(), fingerprint.clone()).unwrap();
         let current = State::new(scope.clone(), 0, None).unwrap();
         let ad = Advertisement::new(scope.clone(), ACTOR.into(), fingerprint.clone(), 1, None, Some([3; 64])).unwrap();
-        let signer = SshBackend::new(
-            program.as_os_str().to_owned(),
-            Some(allowed.as_os_str().to_owned()),
-            None,
-            Some(key.as_os_str().to_owned()),
-        );
-        let signature = signer.sign(&ad.signing_bytes(), None).unwrap();
-        let wire = ad.to_wire(&signature).unwrap();
+        let wire = sign_ssh_advertisement(&ad, program, &key).unwrap();
+        let (_, signature) = decode_wire(&wire).unwrap();
         let verify = |wire: &[u8]| verify_ssh_transition(wire, &grant, &current, program, &allowed, None);
-        assert_eq!(verify(&wire).unwrap().next().target(), Some(&[3; 64]));
+        let accepted = verify(&wire).unwrap();
+        assert_eq!(accepted.next().target(), Some(&[3; 64]));
+        assert_eq!(accepted.advertisement(), &ad);
 
         // Every signed identity, scope and state field is inside the domain.
         let tampered = Advertisement::new(scope.clone(), ACTOR.into(), fingerprint.clone(), 1, None, Some([4; 64])).unwrap();
-        assert_eq!(verify(&tampered.to_wire(&signature).unwrap()), Err(Error::BadSignature));
-        let wrong_key = SshBackend::new(program.as_os_str().to_owned(), None, None, Some(other.as_os_str().to_owned()));
-        let wrong_signature = wrong_key.sign(&ad.signing_bytes(), None).unwrap();
+        assert_eq!(verify(&tampered.to_wire(signature).unwrap()), Err(Error::BadSignature));
         // The other key is in the allowed-signers file under the same actor;
         // the independently trusted fingerprint must still reject it.
-        assert_eq!(verify(&ad.to_wire(&wrong_signature).unwrap()), Err(Error::BadSignature));
+        let wrong_wire = sign_ssh_advertisement(&ad, program, &other).unwrap();
+        assert_eq!(verify(&wrong_wire), Err(Error::BadSignature));
         assert_eq!(verify_ssh_transition(&wire, &grant, &current, program, &allowed, Some(&revoked)), Err(Error::BadSignature));
         let unknown = temp.path().join("unknown_signers");
         std::fs::write(&unknown, format!("{ACTOR} {pubother}")).unwrap();
