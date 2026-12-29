@@ -5,6 +5,8 @@ use jj_lib::{repo_path::RepoPath, ref_name::WorkspaceName, signing_factory::sign
 use backend::SliceBackend;
 mod backend;
 mod store_format;
+#[cfg(test)]
+mod git_source;
 
 mod projection;
 #[cfg(unix)]
