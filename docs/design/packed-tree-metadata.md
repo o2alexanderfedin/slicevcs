@@ -58,3 +58,5 @@ torn tail. More concurrency, crash, checksum and no-downgrade
 qualification required before making v2 the default.
 
 Status: experimental candidate; no performance claim yet.
+
+Allocation arithmetic guardrail: eliminating the entire 90.87 MiB rounding spread of the baseline tree+commit files would still leave about 213.84 MiB (3.63× the packed Git mirror), assuming unchanged remaining components and zero index cost. This is arithmetic, not a performance forecast. The next exact corpus harness records Git verify-pack object counts, packed record bytes and delta-depth histograms, plus native chunk store child allocation, so differences from Git delta compression and physical block allocation can be distinguished.

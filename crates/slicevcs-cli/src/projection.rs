@@ -109,7 +109,7 @@ impl Projected {
     }
 
     pub fn projection(&self) -> Projection {
-        Projection { store: self.tree.store().clone(), state_path: self.state_path.clone() }
+        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace(self.state_path.clone()) }
     }
 }
 
@@ -206,10 +206,27 @@ impl LockedWorkingCopy for Locked {
 /// The same path/range interface used by the CLI probe and the FUSE adapter.
 /// Nodes pin an immutable tree id; a new root lookup sees a newly published id.
 #[derive(Clone)]
-pub struct Projection { pub store: Arc<Store>, state_path: PathBuf }
+enum ProjectionRoot { Workspace(PathBuf), Fixed(TreeId) }
+#[derive(Clone)]
+pub struct Projection { pub store: Arc<Store>, root: ProjectionRoot }
 impl Projection {
+    /// A fixed immutable tree does not publish a working-copy operation.
+    /// GC remains disabled in the current store format.
+    #[cfg(unix)]
+    pub fn fixed(store: Arc<Store>, id: TreeId) -> io::Result<Self> {
+        if store.backend_impl::<SliceBackend>().is_none() {
+            return Err(unsupported("not the SliceFS content backend"));
+        }
+        if id.as_bytes().len() != store.backend().empty_tree_id().as_bytes().len() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong root tree id length"));
+        }
+        Ok(Self { store, root: ProjectionRoot::Fixed(id) })
+    }
     pub fn active_root(&self) -> io::Result<TreeId> {
-        tree_id(&self.store, &read_state(&self.state_path)?)
+        match &self.root {
+            ProjectionRoot::Workspace(path) => tree_id(&self.store, &read_state(path)?),
+            ProjectionRoot::Fixed(id) => Ok(id.clone()),
+        }
     }
     pub async fn value(&self, root: &TreeId, path: &RepoPath) -> io::Result<TreeValue> {
         MergedTree::resolved(self.store.clone(), root.clone()).path_value(path).await

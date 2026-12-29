@@ -27,6 +27,21 @@ git --git-dir="${GIT[0]}" for-each-ref --format='%(objectname)%09%(refname)' | s
 cmp "$WORKROOT/refs.tsv" "$BASELINE/refs-captured.tsv"
 git --git-dir="${GIT[0]}" fsck --full --no-dangling
 du -sB1 slicefs.git; du -sb slicefs.git
+python3 - "$WORKROOT/slicefs.git" <<'PACKSTATS' | tee logs/git-pack-summary.json
+import collections,json,subprocess,sys
+from pathlib import Path
+root=Path(sys.argv[1]); counts=collections.Counter(); packed=collections.Counter(); logical=collections.Counter(); depths=collections.Counter()
+for idx in sorted((root/"objects/pack").glob("*.idx")):
+    output=subprocess.check_output(["git","verify-pack","-v",str(idx)],text=True)
+    for line in output.splitlines():
+        fields=line.split()
+        if len(fields)<5 or len(fields[0])!=40 or fields[1] not in ("blob","tree","commit","tag"):continue
+        oid,typ,size,disk,offset,*delta=fields
+        counts[typ]+=1;packed[typ]+=int(disk);logical[typ]+=int(size)
+        depths[f"{typ}:{int(delta[0]) if delta else 0}"]+=1
+assert sum(counts.values())>0
+print(json.dumps(dict(objects_by_type=dict(counts),packed_record_bytes_by_type=dict(packed),verify_pack_reported_object_bytes_by_type=dict(logical),delta_depth_histogram=dict(depths)),sort_keys=True))
+PACKSTATS
 /usr/bin/time -f 'CORPUS_IMPORT_WALL=%e CORPUS_IMPORT_PEAK_RSS_KB=%M' -o logs/import-time.txt \
   "$BIN" import-git "${extra[@]}" slicefs.git native 2>&1 | tee logs/import.log
 grep -q '^IMPORT_COMPLETE:' logs/import.log
@@ -56,7 +71,10 @@ store=native/".jj/repo/store"
 components={}
 for p in sorted(store.iterdir()):
     components[p.name]={"allocated":du(p,"-sB1"),"apparent":du(p,"-sb")}
-summary={"storage_mode":"packed-trees-v1" if (store/"packed-tree-index").is_file() else "legacy-simple", "git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
+chunk_components={}
+for p in sorted((store/"slice-chunks").iterdir()):
+    chunk_components[p.name]={"allocated":du(p,"-sB1"),"apparent":du(p,"-sb")}
+summary={"git_pack_summary":json.loads(Path("logs/git-pack-summary.json").read_text()),"chunk_store_components":chunk_components,"storage_mode":"packed-trees-v1" if (store/"packed-tree-index").is_file() else "legacy-simple", "git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
     "git_reextracted_apparent_bytes":du("slicefs.git","-sb"),
     "native_total_allocated_bytes":du(native,"-sB1"),"native_total_apparent_bytes":du(native,"-sb"),
     "native_store_allocated_bytes":du(store,"-sB1"),"native_store_apparent_bytes":du(store,"-sb"),
