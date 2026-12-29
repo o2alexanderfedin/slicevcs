@@ -142,10 +142,19 @@ impl Projected {
     /// No local checkout, recursive removal, symlink following, or implicit
     /// directory replacement. The old on-disk root is intact if staging fails.
     pub async fn stage_file(&self, path: &RepoPath, edit: FileEdit) -> Result<(),WorkingCopyStateError> {
+        self.stage_file_at(path,edit,None).await.map(|_| ())
+    }
+
+    /// Compare and publish under the same interprocess mutation lock. A mount
+    /// may never overwrite a newer revision or overlay using an older handle.
+    async fn stage_file_at(&self, path: &RepoPath, edit: FileEdit, expected: Option<(&TreeId,&str)>) -> Result<TreeId,WorkingCopyStateError> {
         let (mut wc, _lock) = self.lock_mutation()?;
         if !wc.writable { return Err(wc_err(unsupported("project-add --writable is required for staging edits"))); }
         validate_edit_path(path).map_err(wc_err)?;
         let base = wc.overlay.as_ref().unwrap_or(&wc.tree).clone();
+        if expected.is_some_and(|(id,op)| base.tree_ids().as_resolved() != Some(id) || wc.operation.hex() != op) {
+            return Err(wc_err(io::Error::new(io::ErrorKind::WouldBlock,"stale projection generation")));
+        }
         // Ensure no implicit replacement of an ancestor file, symlink or
         // Gitlink by a directory. Missing ancestors may be created.
         for ancestor in path.ancestors().skip(1).filter(|p| !p.is_root()) {
@@ -190,8 +199,10 @@ impl Projected {
                 _ => return Err(wc_err(unsupported("rewritten ancestor is not a tree"))),
             }
         }
+        let root=next.tree_ids().as_resolved().cloned().ok_or_else(||wc_err(unsupported("unresolved staged tree")))?;
         wc.overlay = if next.tree_ids_and_labels() == wc.tree.tree_ids_and_labels() { None } else { Some(next) };
-        wc.save()
+        wc.save()?;
+        Ok(root)
     }
 
     /// Inspect local staged state without creating a VCS operation.
@@ -203,7 +214,7 @@ impl Projected {
     }
 
     pub fn projection(&self) -> Projection {
-        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace(self.state_path.clone()) }
+        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace { state: self.state_path.clone(), control: self.workspace_path.clone() } }
     }
 }
 
@@ -313,7 +324,7 @@ impl LockedWorkingCopy for Locked {
 /// The same path/range interface used by the CLI probe and the FUSE adapter.
 /// Nodes pin an immutable tree id; a new root lookup sees a newly published id.
 #[derive(Clone)]
-enum ProjectionRoot { Workspace(PathBuf), Fixed(TreeId) }
+enum ProjectionRoot { Workspace { state: PathBuf, control: PathBuf }, Fixed(TreeId) }
 #[derive(Clone)]
 pub struct Projection { pub store: Arc<Store>, root: ProjectionRoot }
 impl Projection {
@@ -329,9 +340,32 @@ impl Projection {
         }
         Ok(Self { store, root: ProjectionRoot::Fixed(id) })
     }
+    #[cfg(unix)]
+    pub fn require_writable(&self) -> io::Result<()> {
+        let ProjectionRoot::Workspace { state, .. } = &self.root else { return Err(unsupported("fixed revision is immutable")); };
+        if read_state(state)?.version != 2 { return Err(unsupported("project-add --writable is required")); }
+        Ok(())
+    }
+    #[cfg(unix)]
+    pub fn generation(&self) -> io::Result<(TreeId,String)> {
+        let ProjectionRoot::Workspace { state, .. } = &self.root else { return Err(unsupported("fixed revision")); };
+        let state=read_state(state)?;
+        let baseline=tree_id(&self.store,&state)?;
+        let active=state.overlay.as_deref().map(|s|parse_tree_id(&self.store,s)).transpose()?.unwrap_or(baseline);
+        Ok((active,state.operation))
+    }
+    #[cfg(unix)]
+    pub async fn stage_at(&self, root: &TreeId, operation: &str, path: &RepoPath, edit: FileEdit) -> io::Result<TreeId> {
+        self.require_writable()?;
+        let ProjectionRoot::Workspace { state, control } = &self.root else { return Err(unsupported("fixed revision")); };
+        let wc=Projected::load(self.store.clone(),control.clone(),state.clone(),true).map_err(io::Error::other)?;
+        wc.stage_file_at(path,edit,Some((root,operation))).await.map_err(|e| {
+            match e.err.downcast::<io::Error>() { Ok(err)=>*err, Err(err)=>io::Error::other(err) }
+        })
+    }
     pub fn active_root(&self) -> io::Result<TreeId> {
         match &self.root {
-            ProjectionRoot::Workspace(path) => {
+            ProjectionRoot::Workspace { state: path, .. } => {
                 let state=read_state(path)?;
                 // Validate both baseline and staged root on every live lookup.
                 let baseline=tree_id(&self.store,&state)?;

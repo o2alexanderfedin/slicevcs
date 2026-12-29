@@ -32,9 +32,9 @@ enum Command {
     ProjectOverlayStatus,
     /// Read the selected projected root through SliceFS range reads, not the local disk.
     ProjectRead { path: String, #[arg(long, default_value_t=0)] offset: u64, #[arg(long)] length: Option<u64> },
-    /// Mount the current workspace's lazy, read-only view at an empty directory.
+    /// Mount the lazy view read-only by default; --writable enables bounded regular-file staging.
     #[cfg(unix)]
-    ProjectMount { mountpoint: std::path::PathBuf },
+    ProjectMount { mountpoint: std::path::PathBuf, #[arg(long)] writable: bool },
     /// Compare exact published native revisions as metadata-only JSONL (no checkout or payload reads).
     DiffRevisions { before: String, after: String, #[arg(long, default_value_t=1_000_000)] max_changes: u64 },
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
@@ -213,14 +213,14 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         #[cfg(unix)]
-        Command::ProjectMount { mountpoint } => {
+        Command::ProjectMount { mountpoint,writable } => {
             let workspace = helper.load_workspace()?;
             let wc = workspace.working_copy().downcast_ref::<projection::Projected>()
                 .ok_or_else(|| user_error("Not a projected workspace"))?;
             let view = wc.projection();
             let path = helper.cwd().join(mountpoint);
             // The FUSE loop must not nest the CLI's async executor.
-            std::thread::spawn(move || projection_fuse::mount(view, &path))
+            std::thread::spawn(move || projection_fuse::mount_mode(view, &path,writable))
                 .join().map_err(|_| user_error("Projection mount thread panicked"))?
                 .map_err(user_error)?;
             Ok(())
