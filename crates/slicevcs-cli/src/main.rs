@@ -1,6 +1,6 @@
 //! SliceVCS command-line entry point. Upstream Jujutsu supplies VCS semantics.
 use jj_cli::{cli_util::{CliRunner, CommandHelper}, command_error::CommandError, ui::Ui};
-use jj_lib::{ref_name::WorkspaceName, signing_factory::signer_from_settings,
+use jj_lib::{repo_path::RepoPath, ref_name::WorkspaceName, signing_factory::signer_from_settings,
     store_factories::StoreFactories, workspace::{Workspace, WorkspaceInitError}};
 use backend::SliceBackend;
 mod backend;
