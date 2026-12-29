@@ -4,14 +4,14 @@ use std::{fs, io::{self, Read, Write}, path::Path};
 
 const MARKER: &str = "slicevcs-format";
 const FORMAT: &[u8] = b"slicevcs\nversion=1\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48\ngc=disabled\n";
-const PACKED_FORMAT: &[u8] = b"slicevcs\nversion=2\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48+packed-trees-v1\ngc=disabled\n";
+const PACKED_FORMAT: &[u8] = b"slicevcs\nversion=3\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48+tree-arena-v1\ngc=disabled\n";
 const DIRS: &[&str] = &["slice-chunks", "commits", "trees", "files", "symlinks", "conflicts"];
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 pub fn require_new(path: &Path) -> io::Result<()> {
-    for name in DIRS.iter().copied().chain([MARKER,crate::packed_trees::INDEX]) {
+    for name in DIRS.iter().copied().chain([MARKER,crate::packed_trees::INDEX,crate::packed_trees::DATA]) {
         match fs::symlink_metadata(path.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
@@ -34,7 +34,7 @@ pub fn publish(path: &Path) -> io::Result<()> { publish_mode(path,false) }
 pub fn publish_packed(path:&Path)->io::Result<()>{publish_mode(path,true)}
 fn publish_mode(path: &Path, packed:bool) -> io::Result<()> {
     check_components(path)?;
-    if packed && !fs::symlink_metadata(path.join(crate::packed_trees::INDEX))?.is_file(){return Err(invalid("packed index required"));}
+    if packed { for component in [crate::packed_trees::INDEX,crate::packed_trees::DATA] { if !fs::symlink_metadata(path.join(component))?.is_file(){return Err(invalid("tree arena component required"));} } }
     let mut f = tempfile::NamedTempFile::new_in(path)?;
     f.write_all(if packed{PACKED_FORMAT}else{FORMAT})?;
     f.flush()?;
@@ -54,10 +54,12 @@ pub fn validate(path: &Path) -> io::Result<bool> {
     fs::File::open(marker)?.take((FORMAT.len().max(PACKED_FORMAT.len())+1) as u64).read_to_end(&mut bytes)?;
     let packed=if bytes==PACKED_FORMAT{true}else if bytes==FORMAT{false}else{return Err(invalid("unsupported SliceVCS store format; refusing implicit migration"));};
     check_components(path)?;
-    match fs::symlink_metadata(path.join(crate::packed_trees::INDEX)){
-        Ok(meta) if packed && meta.is_file()=>(),
-        Err(e) if !packed && e.kind()==io::ErrorKind::NotFound=>(),
-        _=>return Err(invalid("packed index contradicts store format or is missing")),
+    for component in [crate::packed_trees::INDEX,crate::packed_trees::DATA] {
+        match fs::symlink_metadata(path.join(component)){
+            Ok(meta) if packed && meta.is_file()=>(),
+            Err(e) if !packed && e.kind()==io::ErrorKind::NotFound=>(),
+            _=>return Err(invalid("tree arena component contradicts store format or is missing")),
+        }
     }
     Ok(packed)
 }
@@ -86,6 +88,8 @@ mod tests {
         for name in DIRS{fs::create_dir(t.path().join(name)).unwrap();}
         assert!(publish_packed(t.path()).is_err());
         fs::write(t.path().join(crate::packed_trees::INDEX),b"fixture").unwrap();
+        assert!(publish_packed(t.path()).is_err());
+        fs::write(t.path().join(crate::packed_trees::DATA),b"fixture").unwrap();
         publish_packed(t.path()).unwrap();
         assert!(validate(t.path()).unwrap());
         fs::remove_file(t.path().join(crate::packed_trees::INDEX)).unwrap();

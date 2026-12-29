@@ -70,8 +70,9 @@ git --git-dir=mirror.git fsck --full --no-dangling
 cd imported
 test ! -e .git
 if [[ "${PACKED_TREES:-0}" == 1 ]]; then
-  grep -qx "version=2" .jj/repo/store/slicevcs-format
+  grep -qx "version=3" .jj/repo/store/slicevcs-format
   test -s .jj/repo/store/packed-tree-index
+  test -s .jj/repo/store/packed-tree-data
   test "$(find .jj/repo/store/trees -type f | wc -l)" -eq 1
 fi
 test ! -e .jj/repo/store/git-import-v1/INCOMPLETE
