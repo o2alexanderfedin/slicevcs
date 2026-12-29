@@ -17,14 +17,11 @@ or installing tools. Normal Git commands or a GitFlow implementation both work.
 
 All changes go through pull requests. The trusted base workflow validates
 the source/target route and posts a target-specific check (`gitflow/main`
-or `gitflow/develop`) on the proposed commit. GitHub branch protection is not enforced on this private repository under
-the current account tier. Follow the route check and PR convention regardless;
-do not bypass the validation workflow. When server-side enforcement becomes
-available, require the respective status check and pull requests, disable
-force pushes and deletion, and apply the protection to administrators. The check validates branch
+or `gitflow/develop`) on the proposed commit. GitFlow route checks and pull requests are required by project convention;
+server-side branch protection is not currently configured. Do not bypass the
+validation workflow. The check validates branch
 routing, not code quality. Product CI gates and any additional required tests
-remain separate and must pass before merge. Keep this private repository
-private.
+remain separate and must pass before merge. Do not include secrets, internal infrastructure logs or employer data.
 
 Release from a release branch after validation, tag the released commit,
 then merge the release history back to develop. Never use a feature PR

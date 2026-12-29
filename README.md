@@ -9,8 +9,7 @@ engine.** It is designed to version whole engineering workspaces, including
 source code, binary artifacts, large datasets and dependencies, without
 requiring a complete physical copy of every revision.
 
-> Status: **early development / pre-alpha.** The repository is private while
-> implementation and qualification are underway. Do not store irreplaceable
+> Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
 ## Why SliceVCS?
@@ -134,7 +133,7 @@ and recovery have been qualified.
 Use [GitFlow](CONTRIBUTING.md): branch from `develop`, submit a pull request,
 run relevant integrity and workload tests; release/hotfix branches target
 `main`. See [AGENTS.md](AGENTS.md) for repository workflow instructions.
-The project is not accepting external contributions while private.
+Issues and feedback are welcome; discuss substantial proposed changes before implementation.
 
 ## License
 
@@ -147,5 +146,4 @@ under either:
 SPDX: `MIT OR Apache-2.0`. Dependencies and any bundled third-party material
 retain their own licensing terms. Jujutsu is Apache-2.0; SliceFS offers
 MIT or Apache-2.0. Preserve applicable upstream copyright and license
-notices when distributing a combined build. This license choice does not
-change the repository's private visibility or grant access to it.
+notices when distributing a combined build. 
