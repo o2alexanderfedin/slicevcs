@@ -8,6 +8,8 @@ cd "$WORKROOT/workspace"
 "$BIN" init-slice
 test "$(cat .jj/repo/store/type)" = slicefs-spike-v1
 test ! -e .git
+# Permit the intentionally large binary fixture in this isolated repository only.
+"$BIN" config set --repo snapshot.max-new-file-size 4194304
 # Noncompressible deterministic binary, unchanged duplicate, and two versions.
 python3 - <<'PY'
 import random
