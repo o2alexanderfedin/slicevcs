@@ -76,7 +76,9 @@ cmp ../old.actual ../old.expected
 cmp ../feature.actual ../source/src/feature
 "$BIN" project-add ../projection
 cd ../projection
-"$BIN" edit v1
+# Jujutsu tags are immutable. Create a local working-copy commit with the
+# exact selected historical tree, without editing the tagged revision.
+"$BIN" new v1
 mkdir ../mount
 if [[ ! -c /dev/fuse ]] || ! command -v fusermount3 >/dev/null; then echo 'missing FUSE';exit 1;fi
 "$BIN" project-mount ../mount > ../mount.log 2>&1 &
@@ -91,7 +93,7 @@ git --git-dir=../mirror.git cat-file blob "$A:bin/app" > ../old-app.expected
 cmp ../mount/bin/app ../old-app.expected
 test "$(readlink ../mount/current)" = src/main
 test "$(../mount/bin/app)" = fixture-v1
-"$BIN" edit main
+"$BIN" new main
 cmp ../mount/build/a.bin ../source/build/a.bin
 cmp ../mount/bin/app ../source/bin/app
 test "$(../mount/bin/app)" = fixture-v2
