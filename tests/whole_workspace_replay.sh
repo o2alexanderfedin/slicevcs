@@ -2,6 +2,7 @@
 # Same prepared A/B trees in native SliceVCS and ordinary Git worktrees.
 # Real, fresh readonly mounts; no rebuild during replay.
 set -euo pipefail
+umask 022
 : "${BIN:?exact SliceVCS binary}" "${WORKROOT:?isolated scratch}"
 export JJ_USER=SliceVCS-Test JJ_EMAIL=slicevcs-test@example.invalid
 export JJ_CONFIG_DIR="$WORKROOT/config"
@@ -68,10 +69,11 @@ for rev in A B; do
 done
 # Store baseline SHA/mode/symlink manifest outside either workspace.
 manifest() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-actual}" <<'PY'
 import hashlib, os, stat, sys
 from pathlib import Path
 root=Path(sys.argv[1])
+profile=sys.argv[2]
 for p in sorted(root.rglob("*")):
     n=p.relative_to(root).as_posix()
     if n.split("/")[0] in (".git",".jj"): continue
@@ -79,13 +81,22 @@ for p in sorted(root.rglob("*")):
     if stat.S_ISLNK(s.st_mode):
         print("link",n,os.readlink(p))
     elif stat.S_ISREG(s.st_mode):
-        print("file",n,oct(stat.S_IMODE(s.st_mode)),s.st_size,hashlib.file_digest(p.open("rb"),"sha256").hexdigest())
+        mode=stat.S_IMODE(s.st_mode)
+        if profile=="expected-projection":
+            # Jujutsu stores the executable bit; read-only FUSE deliberately
+            # exposes 0444 or 0555. Assert the original fixture is canonical.
+            assert mode in (0o644,0o755), (n,mode)
+            mode &= ~0o222
+        print("file",n,oct(mode),s.st_size,hashlib.file_digest(p.open("rb"),"sha256").hexdigest())
     elif stat.S_ISDIR(s.st_mode):
         print("dir",n)
     else: raise RuntimeError(n)
 PY
 }
-for rev in A B;do manifest "$rev" > "$rev.manifest";done
+for rev in A B; do
+  manifest "$rev" > "$rev.manifest"
+  manifest "$rev" expected-projection > "$rev.projected.manifest"
+done
 # Prove the test can run in a fresh network namespace on this runner before
 # storing a result. A blocked namespace is a qualification failure.
 unshare -n -- true
@@ -96,7 +107,7 @@ print(f"{sys.argv[1]}={(int(sys.argv[3])-int(sys.argv[2]))/1e9:.6f}s")
 PY
 }
 replay() {
-  local path=$1 rev=$2 label=$3 expect rc start end actual
+  local path=$1 rev=$2 label=$3 expect rc start end actual expected_manifest
   case "$rev" in A) expect=17;actual=40;; B) expect=0;actual=42;; *) return 1;;esac
   test -x "$path/bin/app"
   start=$(now)
@@ -111,7 +122,8 @@ replay() {
   test ! -s "$root/$label.stderr"
   printf 'revision=%s result=%s\n' "$rev" "$actual" | cmp - "$root/$label.stdout"
   manifest "$path" > "$root/$label.manifest"
-  cmp "$root/$rev.manifest" "$root/$label.manifest"
+  case "$label" in NATIVE_*) expected_manifest="$root/$rev.projected.manifest";; GIT_*) expected_manifest="$root/$rev.manifest";; *) return 1;; esac
+  diff -u "$expected_manifest" "$root/$label.manifest"
   report_time "${label}_REPLAY_WALL" "$start" "$end"
   printf '%s revision=%s exit=%s binary=%s input=%s\n' "$label" "$rev" "$rc" "$(sha256sum "$path/bin/app" | cut -d' ' -f1)" "$(sha256sum "$path/inputs/config.txt" | cut -d' ' -f1)"
 }
@@ -165,6 +177,7 @@ for rev in A B A;do
   for _ in $(seq 1 100);do mountpoint -q "$m" && break;kill -0 "$p" 2>/dev/null || { cat "$label.mount.log";exit 1; };sleep .05;done
   mountpoint -q "$m"
   findmnt --mountpoint "$m" -n -o FSTYPE | grep -E '^fuse(\.|$)'
+  findmnt --mountpoint "$m" -n -o OPTIONS | grep -Eq '(^|,)ro(,|$)'
   end=$(now)
   report_time "${label}_MOUNT_READY" "$start" "$end"
   replay "$m" "$rev" "$label"
@@ -185,9 +198,9 @@ for rev in A B A;do
   git -C gitrepo worktree remove "$path"
 done
 # No checkout-based or projected run may change the two source trees.
-cmp A.manifest NATIVE_1.manifest
-cmp A.manifest NATIVE_3.manifest
-cmp B.manifest NATIVE_2.manifest
+cmp A.projected.manifest NATIVE_1.manifest
+cmp A.projected.manifest NATIVE_3.manifest
+cmp B.projected.manifest NATIVE_2.manifest
 cmp A.manifest GIT_1.manifest
 cmp A.manifest GIT_3.manifest
 cmp B.manifest GIT_2.manifest

@@ -28,6 +28,15 @@ PATH. Verify complete file sets, file modes, symlinks, SHA-256 content,
 binary and input hashes, expected exit status and output; no cache hit or CLI
 read is accepted as substitute for actual FUSE replay.
 
+The VCS tracks the executable bit, not arbitrary POSIX permission metadata.
+For this fixture, ordinary source/Git files must match exact 0644/0755
+modes. The read-only native projection must independently match exact
+0444/0555 modes and report a read-only mount. Loss of the executable bit
+or unexpected mode, content, symlink or path differences still fails.
+The first diagnostic reached actual revision A execution but failed the
+original manifest check because it expected writable modes on a read-only
+projection. The corrected qualification remains pending.
+
 Record separately:
 
 - Capture wall time (after common fixture preparation).
