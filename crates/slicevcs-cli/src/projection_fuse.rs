@@ -1,15 +1,22 @@
-//! Read-only FUSE adapter for the projected root. No eager import or checkout.
-use std::{collections::HashMap, ffi::OsStr, io, os::unix::fs::MetadataExt, path::Path,
-    sync::Mutex, time::{Duration, UNIX_EPOCH}};
+//! Opt-in bounded regular-file staging over the immutable projection. No eager checkout.
+use std::{collections::HashMap, ffi::OsStr, io::{self, Seek, SeekFrom, Write}, os::unix::fs::MetadataExt, path::Path,
+    sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 use fuser::{Filesystem, Request, ReplyEntry, ReplyAttr, ReplyData, ReplyOpen, ReplyDirectory,
-    ReplyEmpty, Errno, FopenFlags, Generation, INodeNo, FileHandle, FileAttr, FileType, OpenFlags, OpenAccMode, LockOwner};
+    ReplyEmpty, ReplyWrite, ReplyCreate, BsdFileFlags, TimeOrNow, Owner, WriteFlags, Errno, FopenFlags, Generation, INodeNo, FileHandle, FileAttr, FileType, OpenFlags, OpenAccMode, LockOwner};
 use jj_lib::{backend::{TreeId, TreeValue}, repo_path::{RepoPath, RepoPathBuf, RepoPathComponent}};
-use crate::projection::Projection;
+use crate::projection::{Projection, FileEdit};
+
+// Each successful callback publishes one full-file edit; deliberately cap the
+// touched file size (not the workspace), avoiding unbounded temporary data.
+const MAX_EDIT: u64 = 64 * 1024 * 1024;
+const MAX_REQUEST: usize = 8 * 1024 * 1024;
 
 const ROOT: INodeNo = INodeNo(1);
 const TTL: Duration = Duration::ZERO;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Node { root: TreeId, path: RepoPathBuf }
+#[derive(Clone)]
+struct OpenFile { ino: INodeNo, node: Node, mode: OpenAccMode, append: bool, operation: String }
 #[derive(Default)]
 struct Index {
     // Proof-only: inode numbers never reused during a mount, preserving open
@@ -18,13 +25,19 @@ struct Index {
     numbers: HashMap<Node, u64>,
     dirs: HashMap<u64, Node>,
     next_dir: u64,
+    files: HashMap<u64, OpenFile>,
+    next_file: u64,
 }
-struct Fs { view: Projection, index: Mutex<Index>, uid: u32, gid: u32 }
+struct Fs { view: Projection, index: Mutex<Index>, uid: u32, gid: u32, writable: bool, mutations: Mutex<()> }
 
 fn eno(e: io::Error) -> Errno {
+    if e.raw_os_error()==Some(libc::EBADF){return Errno::EBADF;}
     match e.kind() {
         io::ErrorKind::NotFound => Errno::ENOENT,
         io::ErrorKind::PermissionDenied => Errno::EACCES,
+        io::ErrorKind::AlreadyExists => Errno::EEXIST,
+        io::ErrorKind::WouldBlock => Errno::ESTALE,
+        io::ErrorKind::FileTooLarge => Errno::EFBIG,
         io::ErrorKind::InvalidInput => Errno::EINVAL,
         io::ErrorKind::Unsupported => Errno::ENOTSUP,
         _ => { eprintln!("projection: {e}"); Errno::EIO }
@@ -59,9 +72,10 @@ impl Fs {
     }
     fn attr(&self, node: &Node, ino: INodeNo) -> io::Result<FileAttr> {
         let (size, perm, nlink, kind) = match self.value(node)? {
-            TreeValue::Tree(_) | TreeValue::GitSubmodule(_) => (0, 0o555, 2, FileType::Directory),
+            TreeValue::Tree(_) => (0, if self.writable {0o755} else {0o555}, 2, FileType::Directory),
+            TreeValue::GitSubmodule(_) => (0,0o555,2,FileType::Directory),
             TreeValue::File { id, executable, .. } =>
-                (self.view.reader(&id)?.len(), if executable {0o555} else {0o444}, 1, FileType::RegularFile),
+                (self.view.reader(&id)?.len(), match (self.writable,executable) {(true,true)=>0o755,(true,false)=>0o644,(false,true)=>0o555,(false,false)=>0o444}, 1, FileType::RegularFile),
             TreeValue::Symlink(id) => (futures::executor::block_on(self.view.store.read_symlink(&node.path, &id))
                 .map_err(io::Error::other)?.len() as u64, 0o777, 1, FileType::Symlink),
         };
@@ -75,9 +89,8 @@ impl Fs {
         name.to_fs_name().map_err(io::Error::other)?;
         Ok(Node { root: parent.root.clone(), path: parent.path.join(name) })
     }
-    fn read_file(&self, ino: INodeNo, offset: u64, size: u32) -> io::Result<Vec<u8>> {
-        let node = self.node(ino)?;
-        let TreeValue::File { id, .. } = self.value(&node)? else { return Err(invalid("not a regular file")); };
+    fn read_file(&self, node: &Node, offset: u64, size: u32) -> io::Result<Vec<u8>> {
+        let TreeValue::File { id, .. } = self.value(node)? else { return Err(invalid("not a regular file")); };
         if size > 8 * 1024 * 1024 { return Err(invalid("oversized read")); }
         let mut out = Vec::with_capacity(size as usize);
         while out.len() < size as usize {
@@ -87,6 +100,65 @@ impl Fs {
             out.extend_from_slice(&bytes);
         }
         Ok(out)
+    }
+    fn handle(&self, ino: INodeNo, fh: FileHandle) -> io::Result<OpenFile> {
+        self.index.lock().unwrap().files.get(&fh.0).filter(|h|h.ino==ino).cloned()
+            .ok_or_else(||io::Error::from_raw_os_error(libc::EBADF))
+    }
+    fn allocate_handle(&self, ino: INodeNo, node: Node, flags: OpenFlags, operation: String) -> io::Result<FileHandle> {
+        let mut index=self.index.lock().unwrap();
+        let id=index.next_file.checked_add(1).ok_or_else(||invalid("handle overflow"))?;
+        index.next_file=id;
+        index.files.insert(id,OpenFile {ino,node,mode:flags.acc_mode(),append:flags.0 & libc::O_APPEND != 0,operation});
+        Ok(FileHandle(id))
+    }
+    // Update the caller's inode after its own edit; already-open read handles
+    // retain their own immutable Node. Mutations serialize in-process and CAS
+    // on the persistent root for other processes.
+    fn rebind(&self, ino: INodeNo, node: Node, fh: Option<FileHandle>) {
+        let mut index=self.index.lock().unwrap();
+        if let Some(old)=index.nodes.get_mut((ino.0-2) as usize) {
+            let previous=std::mem::replace(old,node.clone());
+            if index.numbers.get(&previous)==Some(&ino.0) {index.numbers.remove(&previous);}
+            index.numbers.insert(node.clone(),ino.0);
+        }
+        if let Some(fh)=fh {
+            if let Some(h)=index.files.get_mut(&fh.0){h.node=node;}
+        }
+    }
+    fn fresh(&self,node: &Node,expected_operation: Option<&str>) -> io::Result<String> {
+        let (root,op)=self.view.generation()?;
+        if root != node.root || expected_operation.is_some_and(|expected|expected!=op) {return Err(io::Error::new(io::ErrorKind::WouldBlock,"stale projection generation; reopen path"));}
+        Ok(op)
+    }
+    fn stage(&self,node: &Node,operation:&str,edit: FileEdit) -> io::Result<Node> {
+        let root=futures::executor::block_on(self.view.stage_at(&node.root,operation,&node.path,edit))?;
+        Ok(Node {root,path:node.path.clone()})
+    }
+    fn edit_regular(&self,node: &Node,truncate: Option<u64>,patch: Option<(u64,&[u8])>,append: bool,operation:&str) -> io::Result<Node> {
+        self.fresh(node,Some(operation))?;
+        let TreeValue::File { id, .. }=self.value(node)? else {return Err(invalid("not a regular file"));};
+        let old_len=self.view.reader(&id)?.len();
+        let preserve=truncate.unwrap_or(old_len).min(old_len);
+        let offset=patch.map(|(off,_)|if append {old_len}else{off});
+        let end=match (patch,offset) { (Some((_,data)),Some(at))=>at.checked_add(data.len() as u64).ok_or_else(||invalid("offset overflow"))?, _=>0 };
+        let new_len=truncate.unwrap_or(old_len).max(end);
+        if preserve>MAX_EDIT || new_len>MAX_EDIT {return Err(io::Error::new(io::ErrorKind::FileTooLarge,"writable callback exceeds 64 MiB file limit"));}
+        let mut source=tempfile::tempfile()?;
+        let mut at=0;
+        while at<preserve {
+            let bytes=self.view.range(&id,at,(preserve-at).min(1024*1024) as usize)?;
+            if bytes.is_empty(){return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"short staged file read"));}
+            source.write_all(&bytes)?;
+            at+=bytes.len() as u64;
+        }
+        source.set_len(new_len)?;
+        if let (Some((_,data)),Some(at))=(patch,offset) {
+            source.seek(SeekFrom::Start(at))?;
+            source.write_all(data)?;
+        }
+        source.seek(SeekFrom::Start(0))?;
+        self.stage(node,operation,FileEdit::Put {source,replace:true,executable:false})
     }
     fn list(&self, node: &Node) -> io::Result<Vec<(INodeNo, FileType, String)>> {
         let value=self.value(node)?;
@@ -114,21 +186,126 @@ impl Filesystem for Fs {
             let ino = self.inode(&node); self.attr(&node, ino) })();
         match result { Ok(attr) => reply.entry(&TTL, &attr, Generation(0)), Err(e) => reply.error(eno(e)) }
     }
-    fn getattr(&self, _: &Request, ino: INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
-        match self.node(ino).and_then(|node| self.attr(&node, ino)) {
+    fn getattr(&self, _: &Request, ino: INodeNo, fh: Option<FileHandle>, reply: ReplyAttr) {
+        let node=match (self.writable,fh) {(true,Some(fh))=>self.handle(ino,fh).map(|h|h.node).or_else(|_|self.node(ino)),_=>self.node(ino)};
+        match node.and_then(|node| self.attr(&node, ino)) {
             Ok(attr) => reply.attr(&TTL, &attr), Err(e) => reply.error(eno(e))
         }
     }
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
-        if flags.acc_mode() != OpenAccMode::O_RDONLY { reply.error(Errno::EROFS); return; }
-        match self.node(ino).and_then(|n| self.value(&n)) {
-            Ok(TreeValue::File { .. }) => reply.opened(FileHandle(ino.0), FopenFlags::FOPEN_DIRECT_IO),
-            Ok(_) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
+        if !self.writable {
+            if flags.acc_mode() != OpenAccMode::O_RDONLY { reply.error(Errno::EROFS); return; }
+            match self.node(ino).and_then(|n| self.value(&n)) {
+                Ok(TreeValue::File { .. }) => reply.opened(FileHandle(ino.0), FopenFlags::FOPEN_DIRECT_IO),
+                Ok(_) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
+            }
+            return;
         }
+        let _serial=self.mutations.lock().unwrap();
+        let result=(|| {
+            let mut node=self.node(ino)?;
+            if !matches!(self.value(&node)?,TreeValue::File {..}) {return Err(invalid("not a regular file"));}
+            let operation=if flags.acc_mode()!=OpenAccMode::O_RDONLY {
+                let operation=self.fresh(&node,None)?;
+                if flags.0 & libc::O_TRUNC != 0 {
+                    node=self.edit_regular(&node,Some(0),None,false,&operation)?;
+                    self.rebind(ino,node.clone(),None);
+                }
+                operation
+            } else {String::new()};
+            self.allocate_handle(ino,node,flags,operation)
+        })();
+        match result {Ok(fh)=>reply.opened(fh,FopenFlags::FOPEN_DIRECT_IO),Err(e)=>reply.error(eno(e))}
     }
     fn read(&self, _: &Request, ino: INodeNo, fh: FileHandle, offset: u64, size: u32, _: OpenFlags, _: Option<LockOwner>, reply: ReplyData) {
-        if fh.0 != ino.0 { reply.error(Errno::EBADF); return; }
-        match self.read_file(ino, offset, size) { Ok(bytes) => reply.data(&bytes), Err(e) => reply.error(eno(e)) }
+        let node=if self.writable {
+            match self.handle(ino,fh) {
+                Ok(h) if h.mode!=OpenAccMode::O_WRONLY=>Ok(h.node),
+                _=>{reply.error(Errno::EBADF);return;}
+            }
+        } else {
+            if fh.0 != ino.0 { reply.error(Errno::EBADF); return; }
+            self.node(ino)
+        };
+        match node.and_then(|n|self.read_file(&n, offset, size)) { Ok(bytes) => reply.data(&bytes), Err(e) => reply.error(eno(e)) }
+    }
+    fn write(&self,_:&Request,ino:INodeNo,fh:FileHandle,offset:u64,data:&[u8],_:WriteFlags,_:OpenFlags,_:Option<LockOwner>,reply:ReplyWrite) {
+        if !self.writable {reply.error(Errno::EROFS);return;}
+        if data.len()>MAX_REQUEST {reply.error(Errno::EFBIG);return;}
+        let _serial=self.mutations.lock().unwrap();
+        let result=(||{
+            let h=self.handle(ino,fh)?;
+            if h.mode==OpenAccMode::O_RDONLY{return Err(io::Error::from_raw_os_error(libc::EBADF));}
+            if data.is_empty(){return Ok(());}
+            let next=self.edit_regular(&h.node,None,Some((offset,data)),h.append,&h.operation)?;
+            self.rebind(ino,next,Some(fh));
+            Ok(())
+        })();
+        match result {Ok(())=>reply.written(data.len() as u32),Err(e)=>reply.error(eno(e))}
+    }
+    fn setattr(&self,_:&Request,ino:INodeNo,mode:Option<u32>,uid:Option<u32>,gid:Option<u32>,
+        size:Option<u64>,atime:Option<TimeOrNow>,_mtime:Option<TimeOrNow>,_ctime:Option<SystemTime>,
+        fh:Option<FileHandle>,crtime:Option<SystemTime>,chgtime:Option<SystemTime>,bkuptime:Option<SystemTime>,
+        flags:Option<BsdFileFlags>,_:bool,reply:ReplyAttr) {
+        if !self.writable {reply.error(Errno::EROFS);return;}
+        // Only truncate: no metadata-only changes, ownership or chmod.
+        if size.is_none() || mode.is_some() || uid.is_some() || gid.is_some() || atime.is_some()
+            || crtime.is_some() || chgtime.is_some() || bkuptime.is_some()
+            || flags.is_some() {reply.error(Errno::ENOTSUP);return;}
+        let _serial=self.mutations.lock().unwrap();
+        let result=(||{
+            let (node,operation)=if let Some(fh)=fh {
+                let h=self.handle(ino,fh)?;
+                if h.mode==OpenAccMode::O_RDONLY{return Err(io::Error::from_raw_os_error(libc::EBADF));}
+                (h.node,h.operation)
+            } else {let node=self.node(ino)?; let operation=self.fresh(&node,None)?;(node,operation)};
+            let next=self.edit_regular(&node,size,None,false,&operation)?;
+            self.rebind(ino,next.clone(),fh);
+            self.attr(&next,ino)
+        })();
+        match result {Ok(attr)=>reply.attr(&TTL,&attr),Err(e)=>reply.error(eno(e))}
+    }
+    fn create(&self,_:&Request,parent:INodeNo,name:&OsStr,mode:u32,umask:u32,flags:i32,_:bool,owner:Owner,reply:ReplyCreate) {
+        if !self.writable {reply.error(Errno::EROFS);return;}
+        if owner.uid!=self.uid || owner.gid!=self.gid {reply.error(Errno::EACCES);return;}
+        let effective=(mode & !umask)&0o7777;
+        if !matches!(effective,0o644|0o755) {reply.error(Errno::ENOTSUP);return;}
+        let _serial=self.mutations.lock().unwrap();
+        let result=(||{
+            let p=self.node(parent)?;
+            let operation=self.fresh(&p,None)?;
+            if !matches!(self.value(&p)?,TreeValue::Tree(_)){return Err(invalid("parent is not a projected directory"));}
+            let node=self.child(&p,name)?;
+            let next=self.stage(&node,&operation,FileEdit::Put {source:tempfile::tempfile()?,replace:false,executable:effective==0o755})?;
+            let ino=self.inode(&next);
+            let fh=self.allocate_handle(ino,next.clone(),OpenFlags(flags),operation)?;
+            let attr=self.attr(&next,ino)?;
+            Ok((attr,fh))
+        })();
+        match result {Ok((attr,fh))=>reply.created(&TTL,&attr,Generation(0),fh,FopenFlags::FOPEN_DIRECT_IO),Err(e)=>reply.error(eno(e))}
+    }
+    fn unlink(&self,_:&Request,parent:INodeNo,name:&OsStr,reply:ReplyEmpty) {
+        if !self.writable {reply.error(Errno::EROFS);return;}
+        let _serial=self.mutations.lock().unwrap();
+        let result=(||{
+            let p=self.node(parent)?;
+            let operation=self.fresh(&p,None)?;
+            let node=self.child(&p,name)?;
+            self.stage(&node,&operation,FileEdit::Remove).map(|_|())
+        })();
+        match result {Ok(())=>reply.ok(),Err(e)=>reply.error(eno(e))}
+    }
+    fn flush(&self,_:&Request,ino:INodeNo,fh:FileHandle,_:LockOwner,reply:ReplyEmpty) {
+        // No deferred dirty data: each successful write stages and syncs before
+        // replying. Repeated flush and fsync never republish a stale root.
+        if !self.writable {reply.error(Errno::ENOSYS);}else if self.handle(ino,fh).is_err(){reply.error(Errno::EBADF);}else{reply.ok();}
+    }
+    fn fsync(&self,_:&Request,ino:INodeNo,fh:FileHandle,_:bool,reply:ReplyEmpty) {
+        if self.writable && self.handle(ino,fh).is_err(){reply.error(Errno::EBADF);}else{reply.ok();}
+    }
+    fn release(&self,_:&Request,_:INodeNo,fh:FileHandle,_:OpenFlags,_:Option<LockOwner>,_:bool,reply:ReplyEmpty) {
+        if self.writable {self.index.lock().unwrap().files.remove(&fh.0);}
+        reply.ok();
     }
     fn readlink(&self, _: &Request, ino: INodeNo, reply: ReplyData) {
         let result = (|| { let node = self.node(ino)?;
@@ -165,12 +342,15 @@ impl Filesystem for Fs {
         reply.ok();
     }
 }
-pub fn mount(view: Projection, directory: &Path) -> io::Result<()> {
+pub fn mount(view: Projection, directory: &Path) -> io::Result<()> { mount_mode(view,directory,false) }
+
+pub fn mount_mode(view: Projection, directory: &Path, writable: bool) -> io::Result<()> {
+    if writable {view.require_writable()?;}
     let meta = std::fs::metadata(directory)?;
     if !meta.is_dir() || std::fs::read_dir(directory)?.next().is_some() { return Err(invalid("mountpoint must be an empty directory")); }
-    let fs = Fs { view, index: Mutex::new(Index::default()), uid: meta.uid(), gid: meta.gid() };
+    let fs = Fs { view, index: Mutex::new(Index::default()), uid: meta.uid(), gid: meta.gid(), writable, mutations: Mutex::new(()) };
     let mut config = fuser::Config::default();
-    config.mount_options = vec![fuser::MountOption::RO, fuser::MountOption::NoDev, fuser::MountOption::NoSuid,
+    config.mount_options = vec![if writable {fuser::MountOption::RW} else {fuser::MountOption::RO}, fuser::MountOption::NoDev, fuser::MountOption::NoSuid,
         fuser::MountOption::DefaultPermissions, fuser::MountOption::FSName("slicevcs-projection".into())];
     // FUSE callbacks run outside the CLI async executor.
     fuser::mount(fs, directory, &config)
