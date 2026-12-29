@@ -1,0 +1,112 @@
+//! Product-owned format marker. Unknown, missing or incomplete stores fail closed.
+//! No implicit upgrade of the experimental backend and no raw SliceFS store import.
+use std::{fs, io::{self, Read, Write}, path::Path};
+
+const MARKER: &str = "slicevcs-format";
+const FORMAT: &[u8] = b"slicevcs\nversion=1\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48\ngc=disabled\n";
+const DIRS: &[&str] = &["slice-chunks", "commits", "trees", "files", "symlinks", "conflicts"];
+
+fn invalid(reason: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason.into())
+}
+pub fn require_new(path: &Path) -> io::Result<()> {
+    for name in DIRS.iter().copied().chain([MARKER]) {
+        match fs::symlink_metadata(path.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+            Ok(_) => return Err(invalid(format!("refusing to initialize over existing SliceVCS data: {name}"))),
+        }
+    }
+    Ok(())
+}
+fn check_components(path: &Path) -> io::Result<()> {
+    for name in DIRS {
+        let meta = fs::symlink_metadata(path.join(name))
+            .map_err(|e| invalid(format!("incomplete SliceVCS store: {name}: {e}")))?;
+        if !meta.is_dir() {
+            return Err(invalid(format!("invalid SliceVCS store directory: {name}")));
+        }
+    }
+    Ok(())
+}
+pub fn publish(path: &Path) -> io::Result<()> {
+    check_components(path)?;
+    let mut f = tempfile::NamedTempFile::new_in(path)?;
+    f.write_all(FORMAT)?;
+    f.flush()?;
+    f.as_file().sync_all()?;
+    // Never replace an existing marker. A partial initialization is not
+    // opened as a valid repository and must be recovered explicitly.
+    f.persist_noclobber(path.join(MARKER)).map_err(|e| e.error)?;
+    fs::File::open(path)?.sync_all()
+}
+pub fn validate(path: &Path) -> io::Result<()> {
+    let marker = path.join(MARKER);
+    if !fs::symlink_metadata(&marker)
+        .map_err(|e| invalid(format!("missing SliceVCS format marker: {e}")))?.is_file() {
+        return Err(invalid("invalid SliceVCS format marker: not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(marker)?.take((FORMAT.len()+1) as u64).read_to_end(&mut bytes)?;
+    if bytes != FORMAT {
+        return Err(invalid("unsupported SliceVCS store format; refusing implicit migration"));
+    }
+    check_components(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+    fn initialized(path: &Path) {
+        require_new(path).unwrap();
+        for name in DIRS { fs::create_dir(path.join(name)).unwrap(); }
+        publish(path).unwrap();
+    }
+    #[test]
+    fn valid_store_and_no_overwrite() {
+        let t = tempdir().unwrap();
+        initialized(t.path());
+        validate(t.path()).unwrap();
+        assert!(require_new(t.path()).is_err());
+        assert!(publish(t.path()).is_err());
+        assert_eq!(fs::read(t.path().join(MARKER)).unwrap(), FORMAT);
+    }
+    #[test]
+    fn incomplete_and_unknown_are_rejected_without_mutation() {
+        let t = tempdir().unwrap();
+        assert!(validate(t.path()).is_err());
+        fs::create_dir(t.path().join("commits")).unwrap();
+        assert!(publish(t.path()).is_err());
+        assert!(require_new(t.path()).is_err());
+        assert!(!t.path().join(MARKER).exists());
+        fs::write(t.path().join(MARKER), b"future version").unwrap();
+        assert!(validate(t.path()).is_err());
+        assert_eq!(fs::read(t.path().join(MARKER)).unwrap(), b"future version");
+    }
+    #[test]
+    fn missing_component_does_not_recreate_store() {
+        let t = tempdir().unwrap();
+        initialized(t.path());
+        fs::remove_dir(t.path().join("slice-chunks")).unwrap();
+        assert!(validate(t.path()).is_err());
+        assert!(!t.path().join("slice-chunks").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlink_marker_and_component_refused() {
+        use std::os::unix::fs::symlink;
+        let t = tempdir().unwrap();
+        initialized(t.path());
+        let real = t.path().join("real");
+        fs::rename(t.path().join(MARKER), &real).unwrap();
+        symlink(&real, t.path().join(MARKER)).unwrap();
+        assert!(validate(t.path()).is_err());
+        fs::remove_file(t.path().join(MARKER)).unwrap();
+        fs::rename(real, t.path().join(MARKER)).unwrap();
+        let component = t.path().join("commits");
+        fs::rename(&component, t.path().join("elsewhere")).unwrap();
+        symlink(t.path().join("elsewhere"), component).unwrap();
+        assert!(validate(t.path()).is_err());
+    }
+}
