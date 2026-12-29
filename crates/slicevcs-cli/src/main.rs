@@ -5,8 +5,8 @@ use jj_lib::{repo_path::RepoPath, ref_name::WorkspaceName, signing_factory::sign
 use backend::SliceBackend;
 mod backend;
 mod store_format;
-#[cfg(test)]
 mod git_source;
+mod git_import;
 
 mod projection;
 #[cfg(unix)]
@@ -15,6 +15,10 @@ mod projection_fuse;
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
     InitSlice,
+    /// Import a complete local bare SHA-1 Git mirror into a new native repository.
+    ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf },
+    /// Compare imported native history and exact bytes with its complete Git mirror.
+    VerifyGitImport { source: std::path::PathBuf },
     /// Add a read-only projected workspace to this native repository.
     ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String },
     /// Read the selected projected root through SliceFS range reads, not the local disk.
@@ -36,6 +40,30 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 &|_, p| Ok(Box::new(SliceBackend::init(p)?)),
                 signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
             ).await?;
+            Ok(())
+        }
+        Command::ImportGit { source, destination } => {
+            let source=helper.cwd().join(source);
+            let mirror=git_source::Mirror::open(&source).map_err(user_error)?;
+            let path=helper.cwd().join(destination);
+            // Never import into or overwrite an existing repository.
+            std::fs::create_dir(&path).map_err(user_error)?;
+            let settings=helper.settings_for_new_workspace(ui,&path)?.0;
+            let (workspace,repo)=Workspace::init_with_backend(&settings,&path,WorkspaceName::DEFAULT,
+                &|_,p| Ok(Box::new(SliceBackend::init(p)?)),
+                signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
+            ).await?;
+            git_import::import(&mirror,repo,workspace.repo_path()).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::VerifyGitImport { source } => {
+            let mirror=git_source::Mirror::open(&helper.cwd().join(source)).map_err(user_error)?;
+            let workspace=helper.load_workspace()?;
+            let repo=workspace.load_at_head().await.map_err(user_error)?;
+            if repo.store().backend_impl::<SliceBackend>().is_none(){
+                return Err(user_error("Not a native SliceVCS repository"));
+            }
+            git_import::verify(&mirror,&repo,workspace.repo_path()).await.map_err(user_error)?;
             Ok(())
         }
         Command::ProjectAdd { destination, name } => {
