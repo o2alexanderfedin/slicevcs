@@ -20,6 +20,9 @@ enum Command {
     /// Mount the current workspace's lazy, read-only view at an empty directory.
     #[cfg(unix)]
     ProjectMount { mountpoint: std::path::PathBuf },
+    /// Mount an exact immutable native commit read-only without making a working-copy commit.
+    #[cfg(unix)]
+    MountRevision { commit_id: String, mountpoint: std::path::PathBuf },
 }
 
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
@@ -74,6 +77,44 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 at = at.checked_add(bytes.len() as u64).ok_or_else(|| user_error("Offset overflow"))?;
                 remaining -= bytes.len() as u64;
             }
+            Ok(())
+        }
+        #[cfg(unix)]
+        Command::MountRevision { commit_id, mountpoint } => {
+            use jj_core::object_id::ObjectId;
+            use jj_lib::{backend::CommitId, repo_path::RepoPathBuf};
+            // Read the single published operation directly: unlike workspace_helper
+            // this does not take a working-copy snapshot or reconcile divergent
+            // operation heads. A concurrent operation conflict is explicit.
+            let workspace = helper.load_workspace()?;
+            let loader = workspace.repo_loader();
+            let heads = loader.op_heads_store().get_op_heads().await.map_err(user_error)?;
+            let [head] = heads.as_slice() else {
+                return Err(user_error("Repository has multiple or missing operation heads; resolve explicitly before mounting"));
+            };
+            let op = loader.load_operation(head).await.map_err(user_error)?;
+            let repo = workspace.load_at(&op).await.map_err(user_error)?;
+            let store = repo.store().clone();
+            if store.backend_impl::<SliceBackend>().is_none() {
+                return Err(user_error("Not a native SliceVCS repository"));
+            }
+            let id = CommitId::try_from_hex(&commit_id)
+                .filter(|id| id.as_bytes().len() == store.commit_id_length())
+                .ok_or_else(|| user_error("Expected full native commit ID (not a prefix or Git ID)"))?;
+            if !repo.index().has_id(&id).await.map_err(user_error)? {
+                return Err(user_error("Commit not indexed in the published operation"));
+            }
+            let commit = store.get_commit_async(&id).await.map_err(user_error)?;
+            let tree = commit.tree();
+            let root = tree.tree_ids().as_resolved().cloned()
+                .ok_or_else(|| user_error("Unresolved conflict tree cannot be projected"))?;
+            // Verify the actual immutable root exists before creating a mount.
+            store.get_tree(RepoPathBuf::root(), &root).await.map_err(user_error)?;
+            let view = projection::Projection::fixed(store,root).map_err(user_error)?;
+            let path = helper.cwd().join(mountpoint);
+            std::thread::spawn(move || projection_fuse::mount(view,&path))
+                .join().map_err(|_| user_error("Projection mount thread panicked"))?
+                .map_err(user_error)?;
             Ok(())
         }
         #[cfg(unix)]
