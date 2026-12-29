@@ -1,0 +1,157 @@
+{
+  "git_baseline": {
+    "after_only": 0,
+    "archive_seconds": 0.03754288200070732,
+    "before_only": 0,
+    "branches": 64,
+    "captured_only_vs_after": 0,
+    "captured_only_vs_before": 0,
+    "captured_refs": 677,
+    "clone_seconds": 7.453509319002478,
+    "default_commit": "d16bac137258a06c3061d5f57f6c6a02377b2dc8",
+    "default_ref": "refs/heads/main",
+    "default_tree_git_archive_tar_bytes": 55336960,
+    "default_tree_tar_sha256": "7e1e9a3eafdb13a3ab1db0d23425a321dd0a93a8f2ac7e4ff5e91784aefc1977",
+    "git_version": "git version 2.56.1",
+    "matches_after": true,
+    "matches_before": true,
+    "merge_commits": 965,
+    "mirror_allocated_bytes": 61689856,
+    "mirror_apparent_bytes": 61627430,
+    "mirror_tar_sha256": "6bc82fec727d0d8d62ea7aa908df8a62f19d570987d3ee3c0976d91a7df500ab",
+    "objects_by_type": {
+      "blob": {
+        "canonical_bytes": 559107676,
+        "count": 16067,
+        "object_disk_bytes": 55815290,
+        "payload_bytes": 558937723
+      },
+      "commit": {
+        "canonical_bytes": 3801503,
+        "count": 5508,
+        "object_disk_bytes": 2365088,
+        "payload_bytes": 3739814
+      },
+      "tag": {
+        "canonical_bytes": 4088,
+        "count": 15,
+        "object_disk_bytes": 3047,
+        "payload_bytes": 3968
+      },
+      "tree": {
+        "canonical_bytes": 14580571,
+        "count": 24008,
+        "object_disk_bytes": 1914016,
+        "payload_bytes": 14363747
+      }
+    },
+    "other_refs": 598,
+    "reachable_commits": 5508,
+    "reachable_objects": 45598,
+    "remote_stable": true,
+    "tags": 15,
+    "total_canonical_object_bytes": 577493838,
+    "uncompressed_mirror_tar_bytes": 61655040
+  },
+  "git_reextracted_allocated_bytes": 61689856,
+  "git_reextracted_apparent_bytes": 61627430,
+  "import_time": "CORPUS_IMPORT_WALL=36.64 CORPUS_IMPORT_PEAK_RSS_KB=187696",
+  "native_store_allocated_bytes": 318787584,
+  "native_store_apparent_bytes": 166290141,
+  "native_total_allocated_bytes": 319508480,
+  "native_total_apparent_bytes": 166939492,
+  "objects": {
+    "blob": 16067,
+    "commit": 5508,
+    "tag": 15,
+    "tree": 24008
+  },
+  "refs": 677,
+  "store_components": {
+    "commits": {
+      "allocated": 22564864,
+      "apparent": 3515173
+    },
+    "conflicts": {
+      "allocated": 0,
+      "apparent": 0
+    },
+    "files": {
+      "allocated": 0,
+      "apparent": 0
+    },
+    "git-import-v1": {
+      "allocated": 28737536,
+      "apparent": 28735317
+    },
+    "slice-chunks": {
+      "allocated": 167649280,
+      "apparent": 110446005
+    },
+    "slicevcs-format": {
+      "allocated": 4096,
+      "apparent": 76
+    },
+    "symlinks": {
+      "allocated": 0,
+      "apparent": 0
+    },
+    "trees": {
+      "allocated": 99827712,
+      "apparent": 23593551
+    },
+    "type": {
+      "allocated": 4096,
+      "apparent": 19
+    }
+  },
+  "verify_time": "CORPUS_REOPEN_VERIFY_WALL=24.42 CORPUS_VERIFY_PEAK_RSS_KB=187572",
+  "actual_source_commit": "d4f0695b45e71d337fc0e4e942b32270c2634509",
+  "verified_gitlink_entries": 199,
+  "verified_blob_bytes": 558937723,
+  "verification_elapsed_seconds": [
+    14.704908,
+    13.489661
+  ],
+  "native_write_elapsed_seconds": 15.679021,
+  "mounted_snapshots": [
+    {
+      "commit": "69c3dc806d700ca86d0fb215cf613f5766ea219d",
+      "files": 1,
+      "directories": 1,
+      "gitlinks": 0,
+      "logical_bytes": 3206,
+      "seconds": 0.008146897998813074,
+      "verification": "PASS"
+    },
+    {
+      "commit": "39f38ad4648f0058d851a4b3d2459ed128377cf4",
+      "files": 3697,
+      "directories": 374,
+      "gitlinks": 0,
+      "logical_bytes": 51808757,
+      "seconds": 4.424422632997448,
+      "verification": "PASS"
+    },
+    {
+      "commit": "d16bac137258a06c3061d5f57f6c6a02377b2dc8",
+      "files": 3718,
+      "directories": 376,
+      "gitlinks": 0,
+      "logical_bytes": 52212910,
+      "seconds": 4.485440678996383,
+      "verification": "PASS"
+    },
+    {
+      "commit": "69c3dc806d700ca86d0fb215cf613f5766ea219d",
+      "files": 1,
+      "directories": 1,
+      "gitlinks": 0,
+      "logical_bytes": 3206,
+      "seconds": 0.010437068995088339,
+      "verification": "PASS"
+    }
+  ],
+  "unit_tests_passed": 8,
+  "synthetic_gitlink_fixture_passed": true
+}
