@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Qualification fixture for both legacy and packed native stores.
+set -euo pipefail
+: "${BIN:?}" "${WORKROOT:?}"
+export JJ_USER=SliceVCS-Test JJ_EMAIL=slicevcs-test@example.invalid
+export JJ_CONFIG_DIR="$WORKROOT/config"
+mkdir -p "$JJ_CONFIG_DIR" "$WORKROOT"
+extra=()
+if [[ "${PACKED_TREES:-0}" == 1 ]]; then extra+=(--packed-trees); fi
+root="$WORKROOT/writable-${PACKED_TREES:-0}"
+mkdir "$root"
+mkdir "$root/repo"
+cd "$root/repo"
+"$BIN" init-slice "${extra[@]}"
+mkdir -p docs
+printf 'base\n' > base.txt
+printf 'keep\n' > docs/keep
+printf 'remove\n' > gone.txt
+ln -s docs alias
+"$BIN" commit -m base
+BASE=$("$BIN" log -r '@-' --no-graph -T commit_id)
+"$BIN" project-add "$root/read-only" --name read-only
+"$BIN" project-add "$root/projected" --name writer --writable
+printf 'edited\n' > "$root/input-a"
+printf 'second\n' > "$root/input-b"
+printf '#!/bin/sh\nprintf "hello\\n"\n' > "$root/input-exec"
+(cd "$root/read-only"; if "$BIN" project-write new.txt "$root/input-a"; then exit 1; fi)
+cd "$root/projected"
+"$BIN" new "$BASE"
+test "$(cat .jj/working_copy/type)" = slice-projected-writable-v1
+"$BIN" project-read base.txt > "$root/original"
+cmp "$root/repo/base.txt" "$root/original"
+"$BIN" project-overlay-status > "$root/pre.json"
+# Capture published operation state before local staging.
+find "$root/repo/.jj/repo/op_heads" -type f -print | sort > "$root/op.before"
+"$BIN" project-write base.txt "$root/input-a" --replace
+"$BIN" project-write fresh/new.bin "$root/input-b"
+"$BIN" project-remove gone.txt
+"$BIN" project-write run.sh "$root/input-exec" --executable
+"$BIN" project-write one.bin "$root/input-a" &
+p1=$!
+"$BIN" project-write two.bin "$root/input-b" &
+p2=$!
+wait "$p1"
+wait "$p2"
+"$BIN" project-read base.txt > "$root/actual"
+cmp "$root/input-a" "$root/actual"
+"$BIN" project-read fresh/new.bin > "$root/actual"
+cmp "$root/input-b" "$root/actual"
+"$BIN" project-read one.bin > "$root/actual"
+cmp "$root/input-a" "$root/actual"
+"$BIN" project-read two.bin > "$root/actual"
+cmp "$root/input-b" "$root/actual"
+if "$BIN" project-read gone.txt > /dev/null; then exit 1; fi
+"$BIN" project-overlay-status > "$root/staged.json"
+python3 - "$root/pre.json" "$root/staged.json" <<'PY'
+import json,sys
+a,b=[json.load(open(p)) for p in sys.argv[1:]]
+assert a["overlay"] is None
+assert b["baseline"]==a["baseline"]
+assert b["overlay"] and b["overlay"]!=b["baseline"]
+PY
+# Invalid operations must leave the staged root untouched.
+if "$BIN" project-write base.txt "$root/input-b"; then exit 1; fi
+if "$BIN" project-write alias/new "$root/input-b"; then exit 1; fi
+if "$BIN" project-write docs "$root/input-b" --replace; then exit 1; fi
+if "$BIN" project-remove docs; then exit 1; fi
+if "$BIN" project-write '.jj/never' "$root/input-b"; then exit 1; fi
+if "$BIN" project-write '' "$root/input-b"; then exit 1; fi
+if "$BIN" project-remove missing.txt; then exit 1; fi
+"$BIN" project-overlay-status > "$root/after-rejected.json"
+cmp "$root/staged.json" "$root/after-rejected.json"
+find "$root/repo/.jj/repo/op_heads" -type f -print | sort > "$root/op.after"
+cmp "$root/op.before" "$root/op.after"
+test -z "$(find . -mindepth 1 -maxdepth 1 ! -name .jj -print -quit)"
+# A read-only FUSE mount of the writable projection should see its latest
+# staged tree while a previously opened descriptor stays pinned to its root.
+# This does NOT exercise writes through FUSE.
+if [[ "${REQUIRE_FUSE:-0}" == 1 ]]; then
+    test -c /dev/fuse
+    mkdir "$root/mount"
+    "$BIN" project-mount "$root/mount" > "$root/mount.log" 2>&1 &
+    mpid=$!
+    cleanup() {
+        if mountpoint -q "$root/mount"; then fusermount3 -u "$root/mount"; fi
+        if kill -0 "$mpid" 2>/dev/null; then kill "$mpid"; fi
+        wait "$mpid" || true
+    }
+    trap cleanup EXIT
+    for _ in $(seq 1 100); do
+        if mountpoint -q "$root/mount"; then break; fi
+        kill -0 "$mpid" || { cat "$root/mount.log"; exit 1; }
+        sleep 0.2
+    done
+    mountpoint -q "$root/mount"
+    python3 - "$root" "$BIN" <<'PY'
+import sys,subprocess
+from pathlib import Path
+root=Path(sys.argv[1]); binary=sys.argv[2]; mount=root/"mount"
+assert (mount/"run.sh").stat().st_mode & 0o111
+assert not (mount/"gone.txt").exists()
+with open(mount/"base.txt","rb",buffering=0) as f:
+    assert f.read(1)==b"e"
+    subprocess.check_call([binary,"project-write","base.txt",str(root/"input-b"),"--replace"])
+    assert (mount/"base.txt").read_bytes()==b"second\n"
+    assert f.read()==b"dited\n"
+    try: (mount/"new").write_bytes(b"forbidden")
+    except OSError: pass
+    else: raise AssertionError("FUSE unexpectedly writable")
+PY
+    cleanup
+    trap - EXIT
+    cp "$root/input-b" "$root/final-base"
+    echo "WRITABLE_OVERLAY_READONLY_FUSE_PASS"
+else
+    cp "$root/input-a" "$root/final-base"
+fi
+# Normal JJ status snapshots; commit publishes the snapshot into history.
+"$BIN" status
+"$BIN" project-overlay-status > "$root/snapshot.json"
+python3 - "$root/snapshot.json" <<'PY'
+import json,sys
+s=json.load(open(sys.argv[1])); assert s["overlay"] is None
+PY
+"$BIN" commit -m staged-edits
+REV=$("$BIN" log -r '@-' --no-graph -T commit_id)
+for path in fresh/new.bin one.bin two.bin; do
+    "$BIN" file show -r "$REV" "$path" > "$root/reopened"
+    if [[ "$path" == one.bin ]]; then cmp "$root/input-a" "$root/reopened"; else cmp "$root/input-b" "$root/reopened"; fi
+done
+"$BIN" file show -r "$REV" base.txt > "$root/reopened"
+cmp "$root/final-base" "$root/reopened"
+"$BIN" file show -r "$BASE" base.txt > "$root/reopened"
+cmp "$root/original" "$root/reopened"
+"$BIN" file show -r "$BASE" gone.txt > "$root/reopened"
+cmp "$root/repo/gone.txt" "$root/reopened"
+if "$BIN" file show -r "$REV" gone.txt; then exit 1; fi
+test -z "$(find . -mindepth 1 -maxdepth 1 ! -name .jj -print -quit)"
+echo "WRITABLE_OVERLAY_CLI_PASS"

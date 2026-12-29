@@ -41,6 +41,15 @@ impl SliceBackend {
         if packed_mode {crate::store_format::publish_packed(path)} else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
         Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed })
     }
+    // Before publishing a local overlay root, flush each newly referenced
+    // legacy ancestor metadata object. Packed-tree writes already sync their
+    // data and index before returning; no changes to either store format.
+    pub(crate) fn sync_projected_tree(&self, id: &TreeId) -> io::Result<()> {
+        if self.packed.is_some() && id != self.meta.empty_tree_id() { return Ok(()); }
+        let directory=self.path.join("trees");
+        std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
+        std::fs::File::open(directory)?.sync_all()
+    }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
         let packed_mode=crate::store_format::validate(path).map_err(BackendLoadError::new)?;

@@ -22,8 +22,14 @@ enum Command {
     ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf, #[arg(long)] packed_trees: bool },
     /// Compare imported native history and exact bytes with its complete Git mirror.
     VerifyGitImport { source: std::path::PathBuf },
-    /// Add a read-only projected workspace to this native repository.
-    ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String },
+    /// Add a projected workspace; writable staging requires explicit opt-in.
+    ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
+    /// Stage an entire regular file from a local source into a writable projection.
+    ProjectWrite { path: String, source: std::path::PathBuf, #[arg(long)] replace: bool, #[arg(long)] executable: bool },
+    /// Stage removal of one regular file from a writable projection.
+    ProjectRemove { path: String },
+    /// Report baseline and staged tree IDs without snapshotting or publishing anything.
+    ProjectOverlayStatus,
     /// Read the selected projected root through SliceFS range reads, not the local disk.
     ProjectRead { path: String, #[arg(long, default_value_t=0)] offset: u64, #[arg(long)] length: Option<u64> },
     /// Mount the current workspace's lazy, read-only view at an empty directory.
@@ -74,7 +80,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             git_import::verify(&mirror,&repo,workspace.repo_path()).await.map_err(user_error)?;
             Ok(())
         }
-        Command::ProjectAdd { destination, name } => {
+        Command::ProjectAdd { destination, name, writable } => {
             let source = helper.workspace_helper(ui).await?;
             if source.repo().store().backend_impl::<SliceBackend>().is_none() {
                 return Err(user_error("Source repository must use SliceFS content backend"));
@@ -89,7 +95,39 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 return Err(user_error("Empty or duplicate workspace name"));
             }
             Workspace::init_workspace_with_existing_repo(&path, source.repo_path(), source.repo(),
-                &projection::Factory, name, Some(source.workspace_name())).await?;
+                &projection::Factory { writable }, name, Some(source.workspace_name())).await?;
+            Ok(())
+        }
+        Command::ProjectWrite { path, source, replace, executable } => {
+            // Load the control workspace without taking an implicit JJ snapshot.
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let path=RepoPath::from_internal_string(&path).map_err(user_error)?;
+            let source=helper.cwd().join(source);
+            if !std::fs::metadata(&source).map_err(user_error)?.is_file() {
+                return Err(user_error("Source must be a regular file"));
+            }
+            let file=std::fs::File::open(source).map_err(user_error)?;
+            wc.stage_file(path,projection::FileEdit::Put { source:file,replace,executable }).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::ProjectRemove { path } => {
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let path=RepoPath::from_internal_string(&path).map_err(user_error)?;
+            wc.stage_file(path,projection::FileEdit::Remove).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::ProjectOverlayStatus => {
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let (baseline,overlay)=wc.overlay_roots().map_err(user_error)?;
+            let mut writer=ui.stdout_formatter();
+            serde_json::to_writer(&mut writer,&serde_json::json!({"baseline":baseline,"overlay":overlay})).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::ProjectRead { path, offset, length } => {
@@ -193,7 +231,8 @@ fn main() -> std::process::ExitCode {
     let mut factories = StoreFactories::empty();
     factories.add_backend(SliceBackend::NAME, Box::new(|_, path| Ok(Box::new(SliceBackend::load(path)?))));
     let mut wc_factories = jj_lib::workspace::WorkingCopyFactories::new();
-    wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory));
+    wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory { writable: false }));
+    wc_factories.insert(projection::WRITABLE_NAME.to_owned(),Box::new(projection::Factory { writable:true }));
     CliRunner::init().name("slicevcs").add_store_factories(factories)
         .add_working_copy_factories(wc_factories).add_subcommand(run_command).run().into()
 }
