@@ -6,6 +6,6 @@
   history back into `develop`.
 - No direct commits, force pushes or deletion of protected branches.
 - Do not bypass the GitFlow route check or product verification gates.
-- Preserve private project scope and use the owner's Mac Pro dispatcher for
-  heavy builds and workload tests.
+- Keep credentials, internal infrastructure logs and employer data out of the
+  repository. Use an approved isolated runner for heavy builds and tests.
 - See [CONTRIBUTING.md](CONTRIBUTING.md).

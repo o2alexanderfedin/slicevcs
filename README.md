@@ -9,8 +9,7 @@ engine.** It is designed to version whole engineering workspaces, including
 source code, binary artifacts, large datasets and dependencies, without
 requiring a complete physical copy of every revision.
 
-> Status: **early development / pre-alpha.** The repository is private while
-> implementation and qualification are underway. Do not store irreplaceable
+> Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
 ## Why SliceVCS?
@@ -26,6 +25,13 @@ revisions describe immutable trees, and a workspace can expose the selected
 revision through a filesystem projection. The goal is to retrieve only the
 data an application actually accesses while preserving normal engineering
 workflows and meaningful version history.
+
+**One commit can capture the true workspace state:** sources, build scripts,
+lockfiles, generated files and compiled binaries, including build outputs
+conventionally excluded from source-control commits. A historical snapshot
+can restore the exact saved executable bytes alongside their source and build
+inputs without requiring a rebuild. This is a design goal for a complete
+workspace, not a guarantee that an independent rebuild is deterministic.
 
 Potential applications include:
 
@@ -62,7 +68,7 @@ native SliceVCS repository today.
   projection and root switching without a materialized full tree.
 - **Product foundation:** native repository format, fail-closed format
   validation, a dedicated CLI binary and read-only Linux FUSE projection;
-  real mounted qualification is pending. No production durability claim.
+  real Linux FUSE read-only qualification passed. No production durability claim.
 - **Next:** writable overlays, durable journals, change-set snapshots,
   conflict handling and native metadata/operation retention.
 - **Later:** distributed synchronization, ACLs, interoperability and
@@ -77,9 +83,8 @@ Features not in a qualified release are not represented as shipped.
 
 ## Build the current development implementation
 
-Development is initially on Linux x86-64 with Rust 1.100.0. The product crate
-is being integrated on `product/foundation`; until that PR merges into
-`develop`, use the PR branch to build the experimental CLI.
+Development is initially on Linux x86-64 with Rust 1.100.0. The initial
+product CLI is on `develop` after the foundation qualification.
 
 Clone the three repositories into sibling directories. The pinned dependency
 revisions currently used by the implementation are:
@@ -91,15 +96,14 @@ git clone https://github.com/o2alexanderfedin/slicefs.git
 git -C jj checkout 7c41378fabc3603d72c4b77fc3ab77cc0aab1412
 git -C slicefs checkout b09850e4621a3a94cf9fba5961dbd458a0e74359
 cd slicevcs
-git switch product/foundation  # until the implementation PR is merged
-cargo build -p slicevcs
-cargo test -p slicevcs
+git switch develop
+cargo build --locked -p slicevcs
+cargo test --locked -p slicevcs
 ```
 
 Linux FUSE runtime testing requires a functioning `/dev/fuse`, FUSE3 and
-normal build dependencies. The current Cargo.lock is a qualification task;
-no reproducible release build is promised until its pinned dependency
-resolution has been verified. The initial read-only mount is experimental.
+normal build dependencies. The exact resolved Cargo.lock is committed; the locked debug build and
+Linux FUSE tests have passed. Release binary qualification is separate. The initial read-only mount is experimental.
 
 ### Example (disposable test repository only)
 
@@ -134,7 +138,7 @@ and recovery have been qualified.
 Use [GitFlow](CONTRIBUTING.md): branch from `develop`, submit a pull request,
 run relevant integrity and workload tests; release/hotfix branches target
 `main`. See [AGENTS.md](AGENTS.md) for repository workflow instructions.
-The project is not accepting external contributions while private.
+Issues and feedback are welcome; discuss substantial proposed changes before implementation.
 
 ## License
 
@@ -147,5 +151,4 @@ under either:
 SPDX: `MIT OR Apache-2.0`. Dependencies and any bundled third-party material
 retain their own licensing terms. Jujutsu is Apache-2.0; SliceFS offers
 MIT or Apache-2.0. Preserve applicable upstream copyright and license
-notices when distributing a combined build. This license choice does not
-change the repository's private visibility or grant access to it.
+notices when distributing a combined build. 

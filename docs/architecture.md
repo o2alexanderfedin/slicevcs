@@ -4,8 +4,10 @@ Status: implementation started, 2026-12-29 UTC. Epic #1; architecture #6.
 The experiment in #16 established actual byte-identical historical reads via
 SliceFS chunk manifests and a read-only projected WorkingCopy over three
 revision roots. The code in this product branch is derived from that experiment
-but must pass independent qualification. Linux FUSE runtime is a distinct gate;
-a CLI-only projection pass is not a kernel mount pass.
+and passed independent qualification of the native format, exact historical
+content, and real read-only Linux FUSE (including root switch and old open
+handle semantics). Linux FUSE runtime is a distinct gate; a CLI-only
+projection pass is not a kernel mount pass.
 
 ## Decision and boundaries
 
@@ -103,7 +105,16 @@ No silent test skipping or substituted baseline. Every issue records exact
 revisions, runnable tests, observed evidence and remaining limitations.
 Use the owner's Mac Pro GitHub dispatcher with the established Linux container
 isolation; actual mount support is preflighted and separately required for
-FUSE qualification. Keep source and runner mirror private. Do not publish
+FUSE qualification. Keep runner mirror/infrastructure logs private. Do not publish
 production credentials or change SliceFS public API without a separately scoped
 upstream task. Product readiness requires independently demonstrated correctness,
 crash recovery, security and scale, not just successful compilation.
+
+### Whole-workspace snapshot requirement
+
+Version all deliberately selected workspace files, including source, build
+scripts, generated artifacts, compiled binaries, executable metadata and
+lockfiles together. Verify actual captured bytes across two rebuilt versions;
+never equate a source snapshot or a build recipe with the exact binary
+snapshot. Full Git history migration plus the augmented-workspace benchmark
+is specified in #26.
