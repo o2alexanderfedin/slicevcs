@@ -40,5 +40,21 @@ Qualification fixture `tests/metadata_diff.sh`: unchanged subtree with
 text edit, executable bit only, symlink, rename as add/remove, directory
 add/delete/type transition, identical revisions, deterministic repeated
 output and explicit limit/prefix failure. Dirty workspace and published
-operation/commit identities must remain unchanged. Actual Mac Pro
-qualification pending.
+operation/commit identities must remain unchanged. Actual Mac Pro qualification passed.
+
+## Measured qualification (2026-12-29)
+
+Exact implementation commit `f25aa5b7f8dc9bd7df13512e3d405b7754d4bc59`, locked optimized release build, Linux nested container on the Mac Pro self-hosted runner. Eight Rust unit tests and actual foundation/fixed-revision FUSE checks passed; the metadata fixture passed independently.
+
+| Measure | Result |
+|---|---:|
+| Changed paths recorded | 13 |
+| Logical tree requests | 7 |
+| Directory entries compared | 1,038 |
+| Equal subtrees pruned | 1 (4,096 files) |
+| File payload reads by diff path | 0 |
+| Identical root: logical tree requests | 0 |
+| Single process elapsed time | 0.01 s (timer resolution) |
+| Peak process RSS | 21,460 KiB |
+
+Exact paths, kinds, mode-only and content edits, repeat output, incomplete-output limits, full-ID validation and preservation of dirty files and published operation/commit hashes passed. This is a single synthetic local fixture, not a Git speed comparison or physical storage I/O measurement. The changed wide directory still requires scanning its entries. Path history, arbitrary POSIX metadata, ACL and distributed operation are not implemented by this command.
