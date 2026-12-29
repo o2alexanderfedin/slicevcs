@@ -44,7 +44,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SourceRef { pub name: String, pub target: Oid, pub kind: Kind }
+pub(crate) struct SourceRef { pub name: String, pub target: Oid, pub kind: Kind, pub symbolic_target: Option<String> }
 #[derive(Debug)]
 pub(crate) struct Mirror { path: PathBuf }
 impl Mirror {
@@ -78,14 +78,22 @@ impl Mirror {
         String::from_utf8(output.stdout).map_err(|_| invalid("non-UTF-8 Git command output"))
     }
     pub fn refs(&self) -> io::Result<Vec<SourceRef>> {
-        let text = self.text(&["for-each-ref","--format=%(refname)%09%(objectname)%09%(objecttype)"])?;
+        let text = self.text(&["for-each-ref","--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)"])?;
         text.lines().map(|line| {
             let items: Vec<_> = line.split('\t').collect();
-            if items.len() != 3 || !items[0].starts_with("refs/") { return Err(invalid("invalid ref line")); }
-            Ok(SourceRef { name: items[0].into(), target: Oid::parse(items[1])?, kind: Kind::parse(items[2])? })
+            if items.len() != 4 || !items[0].starts_with("refs/") { return Err(invalid("invalid ref line")); }
+            Ok(SourceRef { name: items[0].into(), target: Oid::parse(items[1])?, kind: Kind::parse(items[2])?, symbolic_target: (!items[3].is_empty()).then(||items[3].to_owned()) })
         }).collect()
     }
     pub fn head(&self) -> io::Result<Oid> { Oid::parse(self.text(&["rev-parse","--verify","HEAD"])?.trim()) }
+    pub fn head_symbolic(&self) -> io::Result<Option<String>> {
+        let output=self.command().args(["symbolic-ref","-q","HEAD"]).output()?;
+        if output.status.success(){
+            let name=String::from_utf8(output.stdout).map_err(|_|invalid("non-UTF-8 HEAD"))?;
+            Ok(Some(name.trim_end_matches('\n').to_owned()))
+        }else if output.status.code()==Some(1){Ok(None)}
+        else{Err(invalid("cannot read HEAD symbolic target"))}
+    }
     pub fn reachable_objects(&self, refs: &[SourceRef]) -> io::Result<BTreeSet<Oid>> {
         let text = self.text(&["rev-list","--objects","--all","--no-object-names"])?;
         let mut result = text.lines().map(Oid::parse).collect::<io::Result<BTreeSet<_>>>()?;

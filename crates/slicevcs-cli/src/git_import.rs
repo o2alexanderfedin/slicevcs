@@ -19,12 +19,12 @@ struct ObjectRecord {
 }
 #[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
 struct RefRecord {
-    name: String, target: String, kind: String,
+    name: String, target: String, kind: String, symbolic_target: Option<String>,
     peeled_commit: Option<String>, native_name: Option<String>, native_kind: Option<String>,
 }
 #[derive(Debug,Serialize,Deserialize)]
 struct Manifest {
-    schema: u32, head: String, objects: BTreeMap<String,ObjectRecord>,
+    schema: u32, head: String, head_symbolic: Option<String>, objects: BTreeMap<String,ObjectRecord>,
     refs: Vec<RefRecord>, parent_first: Vec<String>,
 }
 fn record<'a>(objects:&'a BTreeMap<String,ObjectRecord>,id:&Oid)->Result<&'a ObjectRecord>{
@@ -35,15 +35,15 @@ fn native(rec:&ObjectRecord)->Result<&str>{
 }
 fn file_id(rec:&ObjectRecord)->Result<FileId>{
     if rec.kind!="blob"{return Err(invalid("tree expects blob").into())}
-    Ok(FileId::from_hex(native(rec)?))
+    FileId::try_from_hex(native(rec)?).ok_or_else(||invalid("invalid native file ID").into())
 }
 fn tree_id(rec:&ObjectRecord)->Result<TreeId>{
     if rec.kind!="tree"{return Err(invalid("commit/tree expects tree").into())}
-    Ok(TreeId::from_hex(native(rec)?))
+    TreeId::try_from_hex(native(rec)?).ok_or_else(||invalid("invalid native tree ID").into())
 }
 fn commit_id(rec:&ObjectRecord)->Result<CommitId>{
     if rec.kind!="commit"{return Err(invalid("expected commit").into())}
-    Ok(CommitId::from_hex(native(rec)?))
+    CommitId::try_from_hex(native(rec)?).ok_or_else(||invalid("invalid native commit ID").into())
 }
 
 fn signature(s:&str)->Result<Signature>{
@@ -70,7 +70,7 @@ fn expected_tree(items:&[TreeItem],objects:&BTreeMap<String,ObjectRecord>)->Resu
             0o120000=>{
                 let rec=record(objects,&item.oid)?;
                 let id=rec.symlink.as_deref().ok_or_else(||invalid("missing native symlink"))?;
-                TreeValue::Symlink(SymlinkId::from_hex(id))
+                TreeValue::Symlink(SymlinkId::try_from_hex(id).ok_or_else(||invalid("invalid symlink ID"))?)
             },
             // Gitlinks are opaque external Git SHA-1 identifiers, not native commits.
             0o160000=>TreeValue::GitSubmodule(CommitId::from_bytes(&item.oid.bytes())),
@@ -140,7 +140,7 @@ fn mapped_refs(refs:&[SourceRef],objects:&BTreeMap<String,ObjectRecord>,meta:&BT
         if let (Some(n),Some(k))=(&name,&kind){
             if !names.insert((n.clone(),k.clone())){return Err(invalid("native ref namespace collision").into())}
         }
-        result.push(RefRecord{name:r.name.clone(),target:r.target.as_str().into(),kind:r.kind.as_str().into(),
+        result.push(RefRecord{name:r.name.clone(),target:r.target.as_str().into(),kind:r.kind.as_str().into(),symbolic_target:r.symbolic_target.clone(),
             peeled_commit:peeled.map(|p|p.as_str().to_owned()),native_name:name,native_kind:kind});
     }
     Ok(result)
@@ -159,7 +159,7 @@ fn verify_native_refs(repo:&Arc<ReadonlyRepo>,manifest:&Manifest)->Result<()>{
 
 pub(crate) async fn import(mirror:&Mirror,repo:Arc<ReadonlyRepo>,repo_path:&Path)->Result<Arc<ReadonlyRepo>>{
     let start=Instant::now();
-    let refs=mirror.refs()?;let head=mirror.head()?;let ordered=mirror.parent_first_commits()?;
+    let refs=mirror.refs()?;let head=mirror.head()?;let head_symbolic=mirror.head_symbolic()?;let ordered=mirror.parent_first_commits()?;
     let ids=mirror.reachable_objects(&refs)?;
     let path=repo_path.join("store").join(STORE_DIR);
     fs::create_dir(&path)?; File::create(path.join("INCOMPLETE"))?.sync_all()?;
@@ -216,10 +216,10 @@ pub(crate) async fn import(mirror:&Mirror,repo:Arc<ReadonlyRepo>,repo_path:&Path
         return Err(invalid("unconverted reachable objects").into())
     }
     let mapped=mapped_refs(&refs,&objects,&meta)?;
-    if refs!=mirror.refs()? || head!=mirror.head()? || ids!=mirror.reachable_objects(&refs)?{
+    if refs!=mirror.refs()? || head!=mirror.head()? || head_symbolic!=mirror.head_symbolic()? || ids!=mirror.reachable_objects(&refs)?{
         return Err(invalid("source refs or object set changed during import").into())
     }
-    let manifest=Manifest{schema:1,head:head.as_str().into(),objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect()};
+    let manifest=Manifest{schema:1,head:head.as_str().into(),head_symbolic,objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect()};
     let mut f=File::create(path.join("manifest.json"))?;
     serde_json::to_writer(&mut f,&manifest)?;f.write_all(b"\n")?;f.sync_all()?;
     File::open(&path)?.sync_all()?;
@@ -245,10 +245,10 @@ pub(crate) async fn import(mirror:&Mirror,repo:Arc<ReadonlyRepo>,repo_path:&Path
 async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest:&Manifest)->Result<()>{
     let start=Instant::now();
     if manifest.schema!=1{return Err(invalid("unknown import manifest version").into())}
-    let refs=mirror.refs()?;let head=mirror.head()?;
+    let refs=mirror.refs()?;let head=mirror.head()?;let head_symbolic=mirror.head_symbolic()?;
     let ids=mirror.reachable_objects(&refs)?;
     let ordered=mirror.parent_first_commits()?;
-    if manifest.head!=head.as_str() || manifest.parent_first!=ordered.iter().map(|i|i.as_str().to_owned()).collect::<Vec<_>>() ||
+    if manifest.head!=head.as_str() || manifest.head_symbolic!=head_symbolic || manifest.parent_first!=ordered.iter().map(|i|i.as_str().to_owned()).collect::<Vec<_>>() ||
        ids.iter().map(|i|i.as_str()).ne(manifest.objects.keys().map(String::as_str)){
         return Err(invalid("source history manifest mismatch").into())
     }
@@ -272,7 +272,9 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
             }
             if reader.read(&mut native_buf[..1]).await?!=0{return Err(invalid("native blob has trailing bytes").into())}
             if let Some(sid)=&rec.symlink{
-                let target=store.read_symlink(RepoPath::root(),&SymlinkId::from_hex(sid)).await?;
+                if size>MAX_SYMLINK{return Err(invalid("oversized symlink payload").into())}
+                let sid=SymlinkId::try_from_hex(sid).ok_or_else(||invalid("invalid symlink ID"))?;
+                let target=store.read_symlink(RepoPath::root(),&sid).await?;
                 let mut original=store.read_file(RepoPath::root(),&file_id(rec)?).await?;
                 let mut bytes=vec![];original.read_to_end(&mut bytes).await?;
                 if target.as_bytes()!=bytes{return Err(invalid("native symlink target mismatch").into())}
@@ -294,7 +296,7 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
             }else if kind==Kind::Commit{
                 let expected=expected_commit(store,id,&raw,&manifest.objects)?;
                 let c=store.get_commit_async(&commit_id(rec)?).await?;
-                if c.store_commit().as_ref()!=&expected{return Err(invalid("native commit DAG or metadata mismatch").into())}
+                if !repo.index().has_id(c.id()).await? || c.store_commit().as_ref()!=&expected{return Err(invalid("native commit DAG or metadata mismatch").into())}
                 commit_count+=1;
             }
             meta.insert(id.clone(),raw);
@@ -304,7 +306,7 @@ async fn verify_inner(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,path:&Path,manifest
     if raw_file.metadata()?.len()!=raw_offset{return Err(invalid("trailing raw metadata").into())}
     if mapped_refs(&refs,&manifest.objects,&meta)?!=manifest.refs{return Err(invalid("ref translation mismatch").into())}
     verify_native_refs(repo,manifest)?;
-    if refs!=mirror.refs()? || head!=mirror.head()? || ids!=mirror.reachable_objects(&refs)?{
+    if refs!=mirror.refs()? || head!=mirror.head()? || head_symbolic!=mirror.head_symbolic()? || ids!=mirror.reachable_objects(&refs)?{
         return Err(invalid("Git source changed during verification").into())
     }
     println!("VERIFY_PASS: blobs={blobs} blob_bytes={blob_bytes} trees={tree_count} commits={commit_count} refs={} raw_metadata_bytes={raw_offset} elapsed_seconds={:.6}",manifest.refs.len(),start.elapsed().as_secs_f64());
