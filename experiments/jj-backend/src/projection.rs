@@ -161,7 +161,7 @@ impl Locked {
 impl LockedWorkingCopy for Locked {
     fn old_operation_id(&self) -> &OperationId { &self.old_operation }
     fn old_tree(&self) -> &MergedTree { &self.old_tree }
-    async fn snapshot(&mut self, _: &SnapshotOptions<'_>) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
+    async fn snapshot(&mut self, _: &SnapshotOptions) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
         self.wc.ensure_control_only()?;
         Ok((self.wc.tree.clone(), SnapshotStats::default()))
     }
