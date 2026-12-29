@@ -2,6 +2,8 @@
 set -euo pipefail
 : "${BIN:?}" "${WORKROOT:?}"
 export JJ_USER=SliceVCS-Test JJ_EMAIL=slicevcs-test@example.invalid JJ_CONFIG_DIR="$WORKROOT/config"
+extra=()
+if [[ "${PACKED_TREES:-0}" == 1 ]]; then extra+=(--packed-trees); fi
 mkdir -p "$JJ_CONFIG_DIR" "$WORKROOT/import-fixture"
 cd "$WORKROOT/import-fixture"
 git init -q -b main source
@@ -64,9 +66,14 @@ git -C source tag -a blob-tag -m 'noncommit annotated tag' "$blob"
 git clone --mirror --quiet source mirror.git
 git --git-dir=mirror.git symbolic-ref refs/custom/symbolic refs/heads/main
 git --git-dir=mirror.git fsck --full --no-dangling
-/usr/bin/time -f 'IMPORT_WALL=%e PEAK_RSS_KB=%M' "$BIN" import-git mirror.git imported
+/usr/bin/time -f 'IMPORT_WALL=%e PEAK_RSS_KB=%M' "$BIN" import-git "${extra[@]}" mirror.git imported
 cd imported
 test ! -e .git
+if [[ "${PACKED_TREES:-0}" == 1 ]]; then
+  grep -qx "version=2" .jj/repo/store/slicevcs-format
+  test -s .jj/repo/store/packed-tree-index
+  test "$(find .jj/repo/store/trees -type f | wc -l)" -eq 1
+fi
 test ! -e .jj/repo/store/git-import-v1/INCOMPLETE
 "$BIN" verify-git-import ../mirror.git
 "$BIN" file show -r main src/main > ../main.actual

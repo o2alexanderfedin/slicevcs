@@ -2,6 +2,8 @@
 set -euo pipefail
 : "${BIN:?exact binary path}" "${WORKROOT:?fresh scratch}" "${BASELINE:?frozen Git baseline directory}"
 export JJ_USER=SliceVCS-Benchmark JJ_EMAIL=slicevcs-benchmark@example.invalid JJ_CONFIG_DIR="$WORKROOT/config"
+extra=()
+if [[ "${PACKED_TREES:-0}" == 1 ]];then extra+=(--packed-trees);fi
 mkdir -p "$WORKROOT/logs" "$JJ_CONFIG_DIR"
 cd "$WORKROOT"
 # The baseline is a complete Git mirror archive, not a checkout or import result.
@@ -26,9 +28,14 @@ cmp "$WORKROOT/refs.tsv" "$BASELINE/refs-captured.tsv"
 git --git-dir="${GIT[0]}" fsck --full --no-dangling
 du -sB1 slicefs.git; du -sb slicefs.git
 /usr/bin/time -f 'CORPUS_IMPORT_WALL=%e CORPUS_IMPORT_PEAK_RSS_KB=%M' -o logs/import-time.txt \
-  "$BIN" import-git slicefs.git native 2>&1 | tee logs/import.log
+  "$BIN" import-git "${extra[@]}" slicefs.git native 2>&1 | tee logs/import.log
 grep -q '^IMPORT_COMPLETE:' logs/import.log
 test ! -e native/.git
+if [[ "${PACKED_TREES:-0}" == 1 ]];then
+  grep -qx "version=2" native/.jj/repo/store/slicevcs-format
+  test -s native/.jj/repo/store/packed-tree-index
+  test "$(find native/.jj/repo/store/trees -type f | wc -l)" -eq 1
+fi
 test ! -e native/.jj/repo/store/git-import-v1/INCOMPLETE
 (cd native; /usr/bin/time -f 'CORPUS_REOPEN_VERIFY_WALL=%e CORPUS_VERIFY_PEAK_RSS_KB=%M' -o "$WORKROOT/logs/verify-time.txt" \
   "$BIN" verify-git-import ../slicefs.git) 2>&1 | tee logs/verify.log
@@ -49,7 +56,7 @@ store=native/".jj/repo/store"
 components={}
 for p in sorted(store.iterdir()):
     components[p.name]={"allocated":du(p,"-sB1"),"apparent":du(p,"-sb")}
-summary={"git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
+summary={"storage_mode":"packed-trees-v1" if (store/"packed-tree-index").is_file() else "legacy-simple", "git_baseline":base,"git_reextracted_allocated_bytes":du("slicefs.git","-sB1"),
     "git_reextracted_apparent_bytes":du("slicefs.git","-sb"),
     "native_total_allocated_bytes":du(native,"-sB1"),"native_total_apparent_bytes":du(native,"-sb"),
     "native_store_allocated_bytes":du(store,"-sB1"),"native_store_apparent_bytes":du(store,"-sb"),

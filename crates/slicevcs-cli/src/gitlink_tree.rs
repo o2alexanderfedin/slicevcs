@@ -7,6 +7,7 @@ use jj_core::{backend::{CommitId, CopyId, FileId, SymlinkId, Tree, TreeId, TreeV
     content_hash::blake2b_hash, object_id::ObjectId, repo_path::RepoPathComponentBuf};
 use serde::{Deserialize, Serialize};
 const MAGIC: &[u8] = b"\xffSLICE-GITLINK-TREE-V1\n";
+const PACKED_MAGIC: &[u8] = b"\xffSLICE-PACKED-TREE-V1\n";
 const LIMIT: u64 = 256 * 1024 * 1024;
 fn invalid(message: impl Into<String>) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message.into()) }
 #[derive(Serialize, Deserialize)]
@@ -23,8 +24,8 @@ enum Value {
 pub(crate) fn contains_gitlink(tree: &Tree) -> bool {
     tree.entries().any(|e| matches!(e.value(), TreeValue::GitSubmodule(_)))
 }
-fn id_for(tree: &Tree) -> TreeId { TreeId::new(blake2b_hash(tree).to_vec()) }
-fn encode(tree: &Tree) -> io::Result<Vec<u8>> {
+pub(crate) fn id_for(tree: &Tree) -> TreeId { TreeId::new(blake2b_hash(tree).to_vec()) }
+fn encode_with_magic(tree: &Tree, magic:&[u8]) -> io::Result<Vec<u8>> {
     let entries: Vec<_> = tree.entries().map(|e| Entry { name: e.name().as_internal_str().to_owned(),
         value: match e.value() {
             TreeValue::File { id, executable, copy_id } => Value::File { id: id.hex(), executable: *executable, copy_id: copy_id.hex() },
@@ -33,13 +34,13 @@ fn encode(tree: &Tree) -> io::Result<Vec<u8>> {
             TreeValue::GitSubmodule(id) => Value::Gitlink { id: id.hex() },
         }
     }).collect();
-    let mut bytes = MAGIC.to_vec();
+    let mut bytes = magic.to_vec();
     serde_json::to_writer(&mut bytes, &entries).map_err(io::Error::other)?;
     if bytes.len() as u64 > LIMIT { return Err(invalid("extended tree exceeds size limit")); }
     Ok(bytes)
 }
-fn decode(bytes: &[u8], expected: &TreeId) -> io::Result<Tree> {
-    let body = bytes.strip_prefix(MAGIC).ok_or_else(|| invalid("unknown extended tree format"))?;
+fn decode_with_magic(bytes: &[u8], expected: &TreeId, magic:&[u8], require_gitlink:bool) -> io::Result<Tree> {
+    let body = bytes.strip_prefix(magic).ok_or_else(|| invalid("unknown extended tree format"))?;
     let entries: Vec<Entry> = serde_json::from_slice(body).map_err(io::Error::other)?;
     let mut result = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -57,9 +58,13 @@ fn decode(bytes: &[u8], expected: &TreeId) -> io::Result<Tree> {
         result.push((name,value));
     }
     let tree = Tree::from_sorted_entries(result);
-    if !contains_gitlink(&tree) || &id_for(&tree)!=expected { return Err(invalid("extended tree content hash mismatch")); }
+    if (require_gitlink && !contains_gitlink(&tree)) || &id_for(&tree)!=expected { return Err(invalid("extended tree content hash mismatch")); }
     Ok(tree)
 }
+fn encode(tree:&Tree)->io::Result<Vec<u8>>{encode_with_magic(tree,MAGIC)}
+fn decode(bytes:&[u8],id:&TreeId)->io::Result<Tree>{decode_with_magic(bytes,id,MAGIC,true)}
+pub(crate) fn encode_packed(tree:&Tree)->io::Result<Vec<u8>>{encode_with_magic(tree,PACKED_MAGIC)}
+pub(crate) fn decode_packed(bytes:&[u8],id:&TreeId)->io::Result<Tree>{decode_with_magic(bytes,id,PACKED_MAGIC,false)}
 pub(crate) fn read(store: &Path, id: &TreeId) -> io::Result<Option<Tree>> {
     if id.as_bytes().len()!=64 { return Err(invalid("invalid tree ID length")); }
     let path=store.join("trees").join(id.hex());
