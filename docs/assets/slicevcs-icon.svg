@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 112 500 500" width="500" height="500" role="img" aria-label="SliceVCS branching version history"><g id="branch-icon" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M194 362 H271 Q309 362 336 335 L442 227" fill="none" stroke="#0052CD" stroke-width="60"/>
+  <path d="M271 362 Q309 362 336 390 L442 497" fill="none" stroke="#00AAB6" stroke-width="60"/>
+  <g fill="#0052CD" stroke="#6394DE" stroke-width="5">
+    <rect x="112" y="302" width="163" height="119" rx="31" transform="rotate(-17 193.5 361.5)"/>
+    <rect x="362" y="167" width="163" height="119" rx="31" transform="rotate(-17 443.5 226.5)"/>
+  </g>
+  <rect x="362" y="437" width="163" height="119" rx="31" transform="rotate(-17 443.5 496.5)" fill="#00AAB6" stroke="#137F88" stroke-width="5"/>
+  <circle cx="193.5" cy="361.5" r="21" fill="#FFFFFF"/>
+  <circle cx="443.5" cy="226.5" r="21" fill="#FFFFFF"/>
+  <circle cx="443.5" cy="496.5" r="21" fill="#FFFFFF"/>
+</g></svg>
