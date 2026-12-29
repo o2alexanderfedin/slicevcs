@@ -10,6 +10,7 @@ mod git_import;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
+mod retention;
 
 mod projection;
 #[cfg(unix)]
@@ -29,6 +30,13 @@ enum Command {
     /// Mount the current workspace's lazy, read-only view at an empty directory.
     #[cfg(unix)]
     ProjectMount { mountpoint: std::path::PathBuf },
+    /// Inventory all reachable native history; read-only, never a reclamation plan.
+    RetentionInventory {
+        #[arg(long, default_value_t=1_000_000)]
+        max_objects: u64,
+        #[arg(long, default_value_t=4_398_046_511_104)]
+        max_verified_bytes: u64,
+    },
     /// Compare exact published native revisions as metadata-only JSONL (no checkout or payload reads).
     DiffRevisions { before: String, after: String, #[arg(long, default_value_t=1_000_000)] max_changes: u64 },
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
@@ -114,6 +122,19 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             }
             Ok(())
         }
+        Command::RetentionInventory { max_objects, max_verified_bytes } => {
+            if !helper.is_at_head_operation() {
+                return Err(user_error("Retention inventory uses every published operation head; --at-op is unsupported"));
+            }
+            let workspace = helper.load_workspace()?;
+            let inventory = retention::inventory(workspace.repo_loader(), max_objects, max_verified_bytes)
+                .await.map_err(user_error)?;
+            // No partial JSON is emitted on traversal failure.
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &inventory).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
+            Ok(())
+        }
         Command::DiffRevisions { before, after, max_changes } => {
             use jj_core::object_id::ObjectId;
             use jj_lib::backend::CommitId;
@@ -189,11 +210,35 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
         }
     }
 }
+// The pinned upstream util gc calls op_store().gc() BEFORE backend.gc().
+// A refusing SliceBackend alone cannot protect the operation log. Intercept
+// native maintenance before workspace_helper() snapshots/reconciles anything.
+async fn guard_native_maintenance(
+    ui: &mut Ui,
+    helper: &CommandHelper,
+    dispatch: jj_cli::cli_util::BoxedAsyncCliDispatch<'_>,
+) -> Result<(), CommandError> {
+    let destructive = matches!(
+        helper.matches().subcommand().and_then(|(outer, args)|
+            args.subcommand_name().map(|inner| (outer, inner))),
+        Some(("util", "gc") | ("operation" | "op", "abandon"))
+    );
+    if destructive {
+        let workspace = helper.load_workspace()?;
+        if workspace.repo_loader().store().backend_impl::<SliceBackend>().is_some() {
+            return Err(jj_cli::command_error::user_error(
+                "Native GC and operation-history pruning are disabled until retention and reader safety are qualified; use retention-inventory for a read-only audit"
+            ));
+        }
+    }
+    dispatch.call(ui, helper).await
+}
+
 fn main() -> std::process::ExitCode {
     let mut factories = StoreFactories::empty();
     factories.add_backend(SliceBackend::NAME, Box::new(|_, path| Ok(Box::new(SliceBackend::load(path)?))));
     let mut wc_factories = jj_lib::workspace::WorkingCopyFactories::new();
     wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory));
     CliRunner::init().name("slicevcs").add_store_factories(factories)
-        .add_working_copy_factories(wc_factories).add_subcommand(run_command).run().into()
+        .add_working_copy_factories(wc_factories).add_dispatch_hook(guard_native_maintenance).add_subcommand(run_command).run().into()
 }
