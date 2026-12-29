@@ -7,7 +7,9 @@
 filesystem and the [Jujutsu](https://github.com/jj-vcs/jj) version control
 engine.** It is designed to version whole engineering workspaces, including
 source code, binary artifacts, large datasets and dependencies, without
-requiring a complete physical copy of every revision.
+requiring a complete physical copy of every revision. Its architecture targets both
+large monorepos and multiple independent repositories sharing one deduplicated
+storage pool.
 
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
@@ -33,9 +35,32 @@ can restore the exact saved executable bytes alongside their source and build
 inputs without requiring a rebuild. This is a design goal for a complete
 workspace, not a guarantee that an independent rebuild is deterministic.
 
+### Large monorepos and parallel engineering
+
+A large monorepo should not need a full clone or physical checkout for each
+engineer, CI job or AI coding agent. SliceVCS aims to expose the selected tree
+through a lazy filesystem projection, share content across branches and create
+independent workspaces without duplicating unchanged files. This is especially
+interesting for code, build scripts, dependencies, generated outputs, binaries,
+and test data in one versioned tree. Existing read-only projection tests do not
+yet establish monorepo-scale performance or writable workspace isolation.
+
+### Multi-root storage: independent repositories, shared content
+
+SliceFS's multi-root model provides the basis for hosting many independent
+repositories within a single versioned filesystem storage pool. Each logical
+repository can have its own root, commit graph, branches, tags and lifecycle;
+identical chunks can be shared across repositories as well as across revisions.
+The goal is shared physical storage without forcing independent projects into
+one monorepo or combining their histories. Repository identity, authorization,
+retention and publication boundaries must remain separate even when content is
+physically deduplicated. Native cross-repository pool integration and access
+isolation are planned, not qualified features of the initial release.
+
 Potential applications include:
 
 - Large monorepos with code, build outputs and dependencies.
+- Multi-root version control for independent repositories within a shared storage pool.
 - AI-agent development with many independent, inexpensive workspaces.
 - Versioned datasets, model artifacts and reproducible experiments.
 - Build and release environments that can be inspected or rolled back without
@@ -50,6 +75,7 @@ These are target use cases, not performance claims or completed features.
 | --- | --- |
 | VCS semantics | Jujutsu commit graph, changes, operation history and CLI |
 | Content store | SliceFS content-defined chunking, immutable IDs and deduplication |
+| Repository roots | Planned independent histories and authorization boundaries sharing a physical content pool |
 | Working copy | Native projected view with an explicit revision root; writable overlay planned |
 | Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
 | Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
@@ -70,8 +96,8 @@ native SliceVCS repository today.
   validation, a dedicated CLI binary and read-only Linux FUSE projection;
   real Linux FUSE read-only qualification passed. No production durability claim.
 - **Next:** writable overlays, durable journals, change-set snapshots,
-  conflict handling and native metadata/operation retention.
-- **Later:** distributed synchronization, ACLs, interoperability and
+  conflict handling and native metadata/operation retention; full-history Git import.
+- **Later:** multi-root repository pooling, distributed synchronization, ACLs, interoperability and
   representative scale/real-workload benchmarks.
 
 The repository tracks the implementation in
