@@ -50,7 +50,8 @@ state() {
 }
 state > ../before
 "$BIN" diff-revisions "$a" "$a" > ../identical.jsonl
-"$BIN" diff-revisions "$a" "$b" > ../diff.jsonl
+/usr/bin/time -f "METADATA_DIFF_WALL=%e METADATA_DIFF_PEAK_RSS_KB=%M" -o ../diff.time "$BIN" diff-revisions "$a" "$b" > ../diff.jsonl
+cat ../diff.time
 "$BIN" diff-revisions "$a" "$b" > ../repeat.jsonl
 cmp ../diff.jsonl ../repeat.jsonl
 if "$BIN" diff-revisions "$a" "$b" --max-changes 1 > ../limited.jsonl; then exit 1; fi
