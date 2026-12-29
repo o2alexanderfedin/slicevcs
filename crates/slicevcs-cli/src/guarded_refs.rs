@@ -7,6 +7,9 @@ use crate::authorization::{self, AccessContext, Action, Policy, PolicyStore, Pri
 use crate::signed_refs::{self, Identity, Scope, State, TrustedGrant};
 use std::{fmt, num::NonZeroU64, path::PathBuf, sync::{Arc, Mutex}};
 
+#[cfg(unix)]
+pub mod durable;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejected;
 impl fmt::Display for Rejected {
