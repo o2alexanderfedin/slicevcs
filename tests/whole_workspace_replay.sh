@@ -67,6 +67,17 @@ for rev in A B; do
   file "$rev/bin/app" | grep -E 'ELF.*statically linked'
   test -x "$rev/bin/app"
 done
+# A/B are built rapidly and copied with cp -a. On a filesystem whose
+# timestamp precision is coarse, byte-changed same-size files can retain the
+# same stat tuple and Git may incorrectly reuse an indexed object. Explicitly
+# distinguish fixture mtimes on the four changed files before capture (and
+# outside all timed regions). This is neither a product optimization nor a
+# performance advantage; assert the baseline Git commit bytes independently.
+for path in inputs/config.txt inputs/revision.txt bin/app build/generated.bin; do
+  touch -m -d @1700000000 "A/$path"
+  touch -m -d @1700000002 "B/$path"
+  test "$(stat -c %Y "A/$path")" != "$(stat -c %Y "B/$path")"
+done
 # Store baseline SHA/mode/symlink manifest outside either workspace.
 manifest() {
   python3 - "$1" "${2:-actual}" <<'PY'
@@ -120,7 +131,7 @@ replay() {
   end=$(now)
   test "$rc" = "$expect"
   test ! -s "$root/$label.stderr"
-  printf 'revision=%s result=%s\n' "$rev" "$actual" | cmp - "$root/$label.stdout"
+  printf 'revision=%s result=%s\n' "$rev" "$actual" | cmp - "$root/$label.stdout" || { cat "$root/$label.stdout" >&2; echo "Replay mismatch: $label expected revision=$rev result=$actual" >&2; return 1; }
   manifest "$path" > "$root/$label.manifest"
   case "$label" in NATIVE_*) expected_manifest="$root/$rev.projected.manifest";; GIT_*) expected_manifest="$root/$rev.manifest";; *) return 1;; esac
   diff -u "$expected_manifest" "$root/$label.manifest"
@@ -149,6 +160,11 @@ for rev in A B;do
   end=$(now)
   report_time "GIT_${rev}_CAPTURE" "$start" "$end"
   GIT[$rev]=$(git -C gitrepo rev-parse HEAD)
+  # Independently reject any stale-index commit BEFORE replay or comparing
+  # physical allocation. These checks are deliberately outside capture timing.
+  for path in inputs/config.txt inputs/revision.txt bin/app build/generated.bin build/duplicate.bin vendor/lib.h vendor/LOCK src/app.c build.sh; do
+    git -C gitrepo show "${GIT[$rev]}:$path" | cmp - "$rev/$path" || { echo "Git baseline capture mismatch: $rev $path" >&2; exit 1; }
+  done
 done
 test "${NATIVE[A]}" != "${NATIVE[B]}"
 test "${GIT[A]}" != "${GIT[B]}"

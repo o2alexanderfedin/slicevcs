@@ -8,6 +8,7 @@ mod store_format;
 mod git_source;
 mod git_import;
 mod gitlink_tree;
+mod packed_trees;
 mod metadata_diff;
 
 mod projection;
@@ -16,9 +17,9 @@ mod projection_fuse;
 
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
-    InitSlice,
+    InitSlice { #[arg(long)] packed_trees: bool },
     /// Import a complete local bare SHA-1 Git mirror into a new native repository.
-    ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf },
+    ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf, #[arg(long)] packed_trees: bool },
     /// Compare imported native history and exact bytes with its complete Git mirror.
     VerifyGitImport { source: std::path::PathBuf },
     /// Add a read-only projected workspace to this native repository.
@@ -40,16 +41,16 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
     use jj_lib::{backend::TreeValue, repo::Repo as _};
     use std::io::Write;
     match cmd {
-        Command::InitSlice => {
+        Command::InitSlice { packed_trees } => {
             let path = helper.cwd();
             let settings = helper.settings_for_new_workspace(ui,path)?.0;
             Workspace::init_with_backend(&settings, path, WorkspaceName::DEFAULT,
-                &|_, p| Ok(Box::new(SliceBackend::init(p)?)),
+                &|_, p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
                 signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
             ).await?;
             Ok(())
         }
-        Command::ImportGit { source, destination } => {
+        Command::ImportGit { source, destination, packed_trees } => {
             let source=helper.cwd().join(source);
             let mirror=git_source::Mirror::open(&source).map_err(user_error)?;
             let path=helper.cwd().join(destination);
@@ -57,7 +58,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             std::fs::create_dir(&path).map_err(user_error)?;
             let settings=helper.settings_for_new_workspace(ui,&path)?.0;
             let (workspace,repo)=Workspace::init_with_backend(&settings,&path,WorkspaceName::DEFAULT,
-                &|_,p| Ok(Box::new(SliceBackend::init(p)?)),
+                &|_,p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
                 signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
             ).await?;
             git_import::import(&mirror,repo,workspace.repo_path()).await.map_err(user_error)?;

@@ -22,6 +22,7 @@ pub(crate) struct SliceBackend {
     meta: SimpleBackend,
     pub(crate) chunks: Arc<ChunkStore>,
     path: PathBuf,
+    packed: Option<crate::packed_trees::PackedTrees>,
 }
 impl fmt::Debug for SliceBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -30,21 +31,23 @@ impl fmt::Debug for SliceBackend {
 }
 impl SliceBackend {
     pub(crate) const NAME: &'static str = "slicevcs-content-v1";
-    pub(crate) fn init(path: &Path) -> Result<Self, BackendInitError> {
+    pub(crate) fn init(path: &Path, packed_mode:bool) -> Result<Self, BackendInitError> {
         crate::store_format::require_new(path).map_err(BackendInitError::new)?;
         let meta = SimpleBackend::init(path);
         let chunks = ChunkStore::open(&path.join("slice-chunks"), Options::default())
             .map_err(BackendInitError::new)?;
         chunks.sync().map_err(BackendInitError::new)?;
-        crate::store_format::publish(path).map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned() })
+        let packed=if packed_mode {Some(crate::packed_trees::PackedTrees::init(path).map_err(BackendInitError::new)?)}else{None};
+        if packed_mode {crate::store_format::publish_packed(path)} else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
+        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed })
     }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
-        crate::store_format::validate(path).map_err(BackendLoadError::new)?;
+        let packed_mode=crate::store_format::validate(path).map_err(BackendLoadError::new)?;
+        let packed=if packed_mode{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
         let chunk_path = path.join("slice-chunks");
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned() })
+        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed })
     }
 }
 
@@ -108,10 +111,19 @@ impl Backend for SliceBackend {
     async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.meta.write_copy(c).await }
     async fn get_related_copies(&self, id: &CopyId) -> BackendResult<Vec<RelatedCopy>> { self.meta.get_related_copies(id).await }
     async fn read_tree(&self, p: &RepoPath, id: &TreeId) -> BackendResult<Tree> {
+        if let Some(packed)=&self.packed {
+            // SimpleBackend initialization publishes the canonical empty tree.
+            if id==self.meta.empty_tree_id(){return self.meta.read_tree(p,id).await;}
+            return packed.read(&self.chunks,id).map_err(other);
+        }
         if let Some(tree) = crate::gitlink_tree::read(&self.path, id).map_err(other)? { return Ok(tree); }
         self.meta.read_tree(p,id).await
     }
     async fn write_tree(&self, p: &RepoPath, t: &Tree) -> BackendResult<TreeId> {
+        if let Some(packed)=&self.packed {
+            if t.is_empty(){return Ok(self.meta.empty_tree_id().clone());}
+            return packed.write(&self.chunks,t).map_err(other);
+        }
         if crate::gitlink_tree::contains_gitlink(t) { return crate::gitlink_tree::write(&self.path, t).map_err(other); }
         self.meta.write_tree(p,t).await
     }

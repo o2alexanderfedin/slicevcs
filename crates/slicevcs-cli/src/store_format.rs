@@ -4,13 +4,14 @@ use std::{fs, io::{self, Read, Write}, path::Path};
 
 const MARKER: &str = "slicevcs-format";
 const FORMAT: &[u8] = b"slicevcs\nversion=1\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48\ngc=disabled\n";
+const PACKED_FORMAT: &[u8] = b"slicevcs\nversion=4\ncontent=slicefs-sfm1\nmetadata=jj-simple-0.48+tree-arena-binary-v1\ngc=disabled\n";
 const DIRS: &[&str] = &["slice-chunks", "commits", "trees", "files", "symlinks", "conflicts"];
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 pub fn require_new(path: &Path) -> io::Result<()> {
-    for name in DIRS.iter().copied().chain([MARKER]) {
+    for name in DIRS.iter().copied().chain([MARKER,crate::packed_trees::INDEX,crate::packed_trees::DATA]) {
         match fs::symlink_metadata(path.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
@@ -29,10 +30,13 @@ fn check_components(path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-pub fn publish(path: &Path) -> io::Result<()> {
+pub fn publish(path: &Path) -> io::Result<()> { publish_mode(path,false) }
+pub fn publish_packed(path:&Path)->io::Result<()>{publish_mode(path,true)}
+fn publish_mode(path: &Path, packed:bool) -> io::Result<()> {
     check_components(path)?;
+    if packed { for component in [crate::packed_trees::INDEX,crate::packed_trees::DATA] { if !fs::symlink_metadata(path.join(component))?.is_file(){return Err(invalid("tree arena component required"));} } }
     let mut f = tempfile::NamedTempFile::new_in(path)?;
-    f.write_all(FORMAT)?;
+    f.write_all(if packed{PACKED_FORMAT}else{FORMAT})?;
     f.flush()?;
     f.as_file().sync_all()?;
     // Never replace an existing marker. A partial initialization is not
@@ -40,18 +44,24 @@ pub fn publish(path: &Path) -> io::Result<()> {
     f.persist_noclobber(path.join(MARKER)).map_err(|e| e.error)?;
     fs::File::open(path)?.sync_all()
 }
-pub fn validate(path: &Path) -> io::Result<()> {
+pub fn validate(path: &Path) -> io::Result<bool> {
     let marker = path.join(MARKER);
     if !fs::symlink_metadata(&marker)
         .map_err(|e| invalid(format!("missing SliceVCS format marker: {e}")))?.is_file() {
         return Err(invalid("invalid SliceVCS format marker: not a regular file"));
     }
     let mut bytes = Vec::new();
-    fs::File::open(marker)?.take((FORMAT.len()+1) as u64).read_to_end(&mut bytes)?;
-    if bytes != FORMAT {
-        return Err(invalid("unsupported SliceVCS store format; refusing implicit migration"));
+    fs::File::open(marker)?.take((FORMAT.len().max(PACKED_FORMAT.len())+1) as u64).read_to_end(&mut bytes)?;
+    let packed=if bytes==PACKED_FORMAT{true}else if bytes==FORMAT{false}else{return Err(invalid("unsupported SliceVCS store format; refusing implicit migration"));};
+    check_components(path)?;
+    for component in [crate::packed_trees::INDEX,crate::packed_trees::DATA] {
+        match fs::symlink_metadata(path.join(component)){
+            Ok(meta) if packed && meta.is_file()=>(),
+            Err(e) if !packed && e.kind()==io::ErrorKind::NotFound=>(),
+            _=>return Err(invalid("tree arena component contradicts store format or is missing")),
+        }
     }
-    check_components(path)
+    Ok(packed)
 }
 
 #[cfg(test)]
@@ -71,6 +81,22 @@ mod tests {
         assert!(require_new(t.path()).is_err());
         assert!(publish(t.path()).is_err());
         assert_eq!(fs::read(t.path().join(MARKER)).unwrap(), FORMAT);
+    }
+    #[test]
+    fn packed_marker_requires_index_and_legacy_rejects_it() {
+        let t=tempdir().unwrap();
+        for name in DIRS{fs::create_dir(t.path().join(name)).unwrap();}
+        assert!(publish_packed(t.path()).is_err());
+        fs::write(t.path().join(crate::packed_trees::INDEX),b"fixture").unwrap();
+        assert!(publish_packed(t.path()).is_err());
+        fs::write(t.path().join(crate::packed_trees::DATA),b"fixture").unwrap();
+        publish_packed(t.path()).unwrap();
+        assert!(validate(t.path()).unwrap());
+        fs::remove_file(t.path().join(crate::packed_trees::INDEX)).unwrap();
+        assert!(validate(t.path()).is_err());
+        let v1=tempdir().unwrap();initialized(v1.path());
+        fs::write(v1.path().join(crate::packed_trees::INDEX),b"unexpected").unwrap();
+        assert!(validate(v1.path()).is_err());
     }
     #[test]
     fn incomplete_and_unknown_are_rejected_without_mutation() {
