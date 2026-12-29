@@ -1,4 +1,4 @@
-# SliceVCS
+# <img src="docs/assets/slicevcs-logo.svg" alt="SliceVCS" width="480">
 
 General-purpose version control for source code, binaries, datasets and entire
 workspaces, using SliceFS as the native content store and Jujutsu as the VCS
