@@ -15,13 +15,16 @@ Initialize a local clone with `bash scripts/init-gitflow.sh` (requires the
 branch names and prefixes without switching branches, modifying worktrees,
 or installing tools. Normal Git commands or a GitFlow implementation both work.
 
-All changes go through pull requests. The trusted base workflow validates
-the source/target route and posts a target-specific check (`gitflow/main`
-or `gitflow/develop`) on the proposed commit. GitFlow route checks and pull requests are required by project convention;
-server-side branch protection is not currently configured. Do not bypass the
-validation workflow. The check validates branch
-routing, not code quality. Product CI gates and any additional required tests
-remain separate and must pass before merge. Do not include secrets, internal infrastructure logs or employer data.
+All changes go through pull requests. The ordinary read-only pull request
+workflow checks source/target routing using the event metadata and reports
+the `Validate GitFlow` job result. It does not check out pull request code,
+request a write token, or use secrets. External fork contributions should be
+reviewed and brought into an appropriate maintainer integration branch.
+GitFlow route checks and pull requests are required by project convention;
+server-side branch protection is not currently configured. The workflow is
+an advisory check, not tamper-proof enforcement against changes to the workflow
+itself. Product CI gates and any additional required tests remain separate
+and must pass before merge. Do not include secrets, internal infrastructure logs or employer data.
 
 Release from a release branch after validation, tag the released commit,
 then merge the release history back to develop. Never use a feature PR
