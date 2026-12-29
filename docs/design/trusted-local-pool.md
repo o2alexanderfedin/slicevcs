@@ -36,13 +36,39 @@ nested. Metadata is atomically published with no-clobber and sync; the VCS
 marker is last. Failed initialization may leave unreferenced registrations;
 there is no automated reclaim.
 
-For this tranche a nonblocking exclusive filesystem lease is held for the
-entire pooled backend lifetime, including detached payload read streams.
-A second concurrent command or mount fails with a busy error rather than
-making any claims about concurrent open writers or cross-process visibility.
-This deliberately trades parallelism for an explicit safety boundary pending
-qualification of independent writer leases and read publication. Use each
-pooled member sequentially. Pool paths are intentionally not relocatable.
+Ordinary pooled commands retain a nonblocking exclusive filesystem lease for
+the entire pooled backend lifetime. An explicitly immutable view may instead
+hold shared admission:
+
+    (cd /tmp/example-alpha && "$BIN" mount-pooled-revision FULL_NATIVE_COMMIT_ID /tmp/existing-empty-mount)
+
+Multiple such views may coexist across independent repositories or revisions;
+**all** ordinary pooled commands continue to be excluded until the final
+reader (including any detached stream) exits. This is not simultaneous
+writer/reader publication or concurrent write support. Busy opens fail rather
+than wait indefinitely. Pool paths are intentionally not relocatable.
+
+The dedicated mount does not use Jujutsu's generic workspace/repo loader:
+the pinned default index loader can rebuild/reinitialize files on a missing
+or corrupt index. Instead it reads the simple op-head and operation/view
+stores directly without reconciliation, follows parent edges from the
+single current published operation's visible commit heads, and verifies
+the selected immutable root. It deliberately refuses even existing raw local
+commit IDs that are not reachable from those visible heads. This is narrower
+than the ordinary index-based mount; abandoned commits reachable only via
+old operation history are not exposed by this path. Traversal is bounded
+by `--max-commits` (default 100,000, maximum 1,000,000). No index repair or
+workspace snapshot is performed.
+
+The read-only backend is not registered as a general Jujutsu factory. Its
+file, symlink, copy, tree and commit write methods all fail; GC remains
+disabled. The content front is pinned SliceFS's `read_only_dir`
+(`Reader::open_all`), with private temporary scratch outside the pool.
+The pinned SharedDir creates missing layout components and lock files, so
+the immutable path checks all required spaces and regular lock files under
+the shared pool lease first. Existing lock files are used by the engine;
+no repair is attempted. This safety model applies only to cooperating local
+processes, not external modification or external SliceFS collectors.
 
 The registry is **not** an ACL, cryptographic capability or hostile-user
 boundary. A process able to read or alter the pool filesystem can inspect or
@@ -65,3 +91,14 @@ one-session lease exclusion, copied/missing registration and symlink
 failures. The fixture reports measured bytes; do not claim a deduplication
 ratio until actual qualification. FUSE, concurrent writers, power-loss
 durability, ACL, lifecycle deletion and GC are not qualified here.
+
+The additional `tests/pooled_immutable.sh` fixture runs the same pooled base
+fixture with isolated scratch, then starts three independent actual FUSE
+views (two roots, two revisions in one root), validates exact bytes and
+read-only mount flags, rejects foreign/short IDs and invalid budgets, checks
+that ordinary pooled commands promptly fail during any reader lifetime, and
+compares complete metadata/pool file hashes before, during and after the
+mounts. It confirms exclusive admission resumes after all unmounts. Unit
+fixtures also exercise shared read admission, missing-lock failure without
+repair, rejected mutations, and detached streams retaining the read lease.
+These are new unqualified gates, not measured or shipped behavior.

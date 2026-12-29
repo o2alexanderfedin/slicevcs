@@ -15,6 +15,8 @@ mod metadata_diff;
 mod projection;
 #[cfg(unix)]
 mod projection_fuse;
+#[cfg(unix)]
+mod pooled_revision;
 
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
@@ -38,6 +40,9 @@ enum Command {
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
     #[cfg(unix)]
     MountRevision { commit_id: String, mountpoint: std::path::PathBuf },
+    /// Mount a currently reachable pooled revision with shared immutable admission.
+    #[cfg(unix)]
+    MountPooledRevision { commit_id:String, mountpoint:std::path::PathBuf, #[arg(long,default_value_t=100_000)] max_commits:usize },
 }
 
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
@@ -180,6 +185,19 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             let path = helper.cwd().join(mountpoint);
             std::thread::spawn(move || projection_fuse::mount(view,&path))
                 .join().map_err(|_| user_error("Projection mount thread panicked"))?
+                .map_err(user_error)?;
+            Ok(())
+        }
+        #[cfg(unix)]
+        Command::MountPooledRevision { commit_id, mountpoint, max_commits } => {
+            // Only obtain the workspace path via the loader; calling load_workspace
+            // would open an ordinary exclusive writer backend and may mutate indexes.
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let merge_options=helper.settings().merge_options().map_err(user_error)?;
+            let view=pooled_revision::open(&repo,&commit_id,max_commits,merge_options).await.map_err(user_error)?;
+            let path=helper.cwd().join(mountpoint);
+            std::thread::spawn(move || projection_fuse::mount(view,&path))
+                .join().map_err(|_|user_error("Projection mount thread panicked"))?
                 .map_err(user_error)?;
             Ok(())
         }

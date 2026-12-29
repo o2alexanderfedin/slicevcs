@@ -1,7 +1,7 @@
 //! Explicit single-host content pooling for mutually trusted repositories.
 //! No raw-object isolation, hostile-process protection, or GC semantics are
-//! implied by this layout. An exclusive process lease conservatively serializes
-//! pooled backend lifetimes until shared-store concurrency is qualified.
+//! implied by this layout. Ordinary pooled backends take an exclusive lease;
+//! only explicitly immutable pooled views use shared admission.
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +71,17 @@ fn read_pool(path: &Path) -> io::Result<PoolMarker> {
     file(&path.join(LOCK))?;
     Ok(m)
 }
-fn lease(path: &Path) -> io::Result<fs::File> {
+#[derive(Clone,Copy)]
+enum Admission { Exclusive, Immutable }
+fn lease(path: &Path, admission: Admission) -> io::Result<fs::File> {
     file(&path.join(LOCK))?;
     let f=fs::OpenOptions::new().read(true).write(true).open(path.join(LOCK))?;
     // Never queue indefinitely on another mount or command. A later retry
     // opens a new writer and sees all previously synced chunks.
-    f.try_lock().map_err(|e| io::Error::other(format!("pool busy or lease unavailable; retry after the other command exits: {e:?}")))?;
+    match admission {
+        Admission::Exclusive=>f.try_lock(),
+        Admission::Immutable=>f.try_lock_shared(),
+    }.map_err(|e| io::Error::other(format!("pool busy or lease unavailable; retry after the conflicting command exits: {e:?}")))?;
     Ok(f)
 }
 pub struct OpenPool { pub chunks: PathBuf, pub guard: fs::File }
@@ -119,7 +124,7 @@ pub fn preflight(path: &Path, workspace: &Path) -> io::Result<PathBuf> {
     let ws=workspace.canonicalize()?;
     if pool.starts_with(&ws) || ws.starts_with(&pool) { return Err(invalid("pool and repository workspace must be disjoint")); }
     read_pool(&pool)?;
-    drop(lease(&pool)?);
+    drop(lease(&pool,Admission::Exclusive)?);
     Ok(pool)
 }
 pub fn attach(path: &Path, store: &Path) -> io::Result<OpenPool> {
@@ -129,7 +134,7 @@ pub fn attach(path: &Path, store: &Path) -> io::Result<OpenPool> {
     let store=store.canonicalize()?;
     check_layout(&pool,&store)?;
     let marker=read_pool(&pool)?;
-    let guard=lease(&pool)?;
+    let guard=lease(&pool,Admission::Exclusive)?;
     absent(&store.join(CHUNKS))?;
     let link=Link{version:1,pool_id:marker.id,repo_id:new_id()?,pool:pool.clone(),store:store.clone()};
     // Membership first, repository-local link second, the caller publishes the
@@ -138,7 +143,9 @@ pub fn attach(path: &Path, store: &Path) -> io::Result<OpenPool> {
     publish(&store,LINK,&link)?;
     Ok(OpenPool{chunks:pool.join(CHUNKS),guard})
 }
-pub fn load(store: &Path) -> io::Result<OpenPool> {
+pub fn load(store: &Path) -> io::Result<OpenPool> { load_mode(store,Admission::Exclusive) }
+pub fn load_readonly(store:&Path)->io::Result<OpenPool> { load_mode(store,Admission::Immutable) }
+fn load_mode(store: &Path, admission:Admission) -> io::Result<OpenPool> {
     directory(store)?;
     let actual=store.canonicalize()?;
     let link:Link=read_json(&store.join(LINK))?;
@@ -151,10 +158,25 @@ pub fn load(store: &Path) -> io::Result<OpenPool> {
     if link.pool.canonicalize()?!=link.pool {return Err(invalid("pool has been relocated or redirected"));}
     let m=read_pool(&link.pool)?;
     if m.id!=link.pool_id {return Err(invalid("pool identity changed"));}
-    let guard=lease(&link.pool)?;
+    let guard=lease(&link.pool,admission)?;
     let registered:Link=read_json(&link.pool.join(MEMBERS).join(&link.repo_id))?;
     if registered!=link {return Err(invalid("repository member binding mismatch"));}
-    Ok(OpenPool{chunks:link.pool.join(CHUNKS),guard})
+    let chunks=link.pool.join(CHUNKS);
+    if matches!(admission,Admission::Immutable) { validate_engine_readonly(&chunks)?; }
+    Ok(OpenPool{chunks,guard})
+}
+
+
+// The pinned SharedDir constructor creates absent components, and each read
+// opens lock-<space> with create=true. Check them *under the pool lease* before
+// invoking it, so an incomplete layout is refused rather than silently repaired.
+// This is valid against cooperating SliceVCS processes, not hostile host users.
+fn validate_engine_readonly(chunks: &Path)->io::Result<()> {
+    for component in ["pack","snap","name","lease","gc","branch","moved","temp"] {
+        directory(&chunks.join(component))?;
+        if component!="temp" { file(&chunks.join(format!("lock-{component}")))?; }
+    }
+    Ok(())
 }
 
 #[cfg(all(test,unix))]
@@ -175,6 +197,26 @@ mod tests {
         let one=load(&a).unwrap();let path=one.chunks.clone();drop(one);
         let two=load(&b).unwrap();assert_eq!(path,two.chunks);drop(two);
         assert!(!a.join(CHUNKS).exists() && !b.join(CHUNKS).exists());
+    }
+    #[test]
+    fn immutable_admission_excludes_writer_and_allows_other_readers() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");let b=store(t.path(),"b");
+        drop(attach(&pool,&a).unwrap());drop(attach(&pool,&b).unwrap());
+        let writer=load(&a).unwrap();
+        assert!(load_readonly(&b).is_err());drop(writer);
+        let first=load_readonly(&a).unwrap();let second=load_readonly(&b).unwrap();
+        let third=load_readonly(&a).unwrap();
+        assert!(load(&a).is_err());assert!(load(&b).is_err());
+        drop(first);drop(second);assert!(load(&b).is_err());drop(third);
+        assert!(load(&b).is_ok());
+    }
+    #[test]
+    fn immutable_open_does_not_repair_missing_engine_lock() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");drop(attach(&pool,&a).unwrap());
+        let lock=pool.join(CHUNKS).join("lock-pack");fs::remove_file(&lock).unwrap();
+        assert!(load_readonly(&a).is_err());assert!(!lock.exists());
     }
     #[test]
     fn wrong_store_missing_member_and_pooled_local_directory_fail_closed() {
