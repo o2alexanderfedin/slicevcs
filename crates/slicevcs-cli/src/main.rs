@@ -5,6 +5,7 @@ use jj_lib::{repo_path::RepoPath, ref_name::WorkspaceName, signing_factory::sign
 use backend::SliceBackend;
 mod backend;
 mod store_format;
+mod pool;
 mod git_source;
 mod git_import;
 mod gitlink_tree;
@@ -17,7 +18,10 @@ mod projection_fuse;
 
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
-    InitSlice { #[arg(long)] packed_trees: bool },
+    /// Initialize a native repository, optionally attaching a trusted-local chunk pool.
+    InitSlice { #[arg(long)] packed_trees: bool, #[arg(long)] pool: Option<std::path::PathBuf> },
+    /// Initialize a new trusted-local shared content pool (no raw-object isolation).
+    PoolInit { directory: std::path::PathBuf },
     /// Import a complete local bare SHA-1 Git mirror into a new native repository.
     ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf, #[arg(long)] packed_trees: bool },
     /// Compare imported native history and exact bytes with its complete Git mirror.
@@ -41,11 +45,16 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
     use jj_lib::{backend::TreeValue, repo::Repo as _};
     use std::io::Write;
     match cmd {
-        Command::InitSlice { packed_trees } => {
+        Command::PoolInit { directory } => {
+            pool::create(&helper.cwd().join(directory)).map_err(user_error)?;
+            Ok(())
+        }
+        Command::InitSlice { packed_trees, pool: shared_pool } => {
             let path = helper.cwd();
+            let pool=shared_pool.map(|p| pool::preflight(&path.join(p),path)).transpose().map_err(user_error)?;
             let settings = helper.settings_for_new_workspace(ui,path)?.0;
             Workspace::init_with_backend(&settings, path, WorkspaceName::DEFAULT,
-                &|_, p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
+                &|_, p| Ok(Box::new(SliceBackend::init_with_pool(p,packed_trees,pool.as_deref())?)),
                 signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
             ).await?;
             Ok(())
