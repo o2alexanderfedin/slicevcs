@@ -1,0 +1,45 @@
+name: GitFlow
+on:
+  pull_request_target:
+    branches: [main, develop]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  validate-gitflow:
+    name: Validate GitFlow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check branch route using trusted base workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+          pr = event["pull_request"]
+          base, head = pr["base"]["ref"], pr["head"]["ref"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = pr["head"]["sha"]
+          assert base in ("main", "develop")
+          assert re.fullmatch(r"[0-9a-f]{40}", sha)
+          same_repo = pr["head"]["repo"]["full_name"] == repo
+          prefixes = ("feature/", "bugfix/", "fix/", "docs/", "chore/", "test/",
+                      "perf/", "refactor/", "experiment/", "product/", "release/", "hotfix/")
+          route = head.startswith(("release/", "hotfix/")) if base == "main" else (
+              head == "main" or head.startswith(prefixes))
+          allowed = same_repo and route
+          # Distinct contexts: a successful develop-target PR cannot satisfy main.
+          # No checkout or execution of PR-owned code with this token.
+          context = f"gitflow/{base}"
+          state = "success" if allowed else "failure"
+          desc = "GitFlow route accepted" if allowed else "Invalid GitFlow target/source branch"
+          subprocess.run(["gh", "api", "--method", "POST", f"repos/{repo}/statuses/{sha}",
+                          "-f", f"state={state}", "-f", f"context={context}",
+                          "-f", f"description={desc}"], check=True, stdout=subprocess.DEVNULL)
+          print(f"{head} -> {base}: {state}")
+          if not allowed:
+              raise SystemExit(1)
+          PY

@@ -1,28 +1,151 @@
 # <img src="docs/assets/slicevcs-logo.svg" alt="SliceVCS" width="480">
 
-General-purpose version control for source code, binaries, datasets and entire
-workspaces, using SliceFS as the native content store and Jujutsu as the VCS
-engine. This private project is under implementation, not production-ready.
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-- [Architecture and delivery gates](docs/architecture.md)
-- [Implementation epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1)
+**SliceVCS is a general-purpose version control system built on the
+[SliceFS](https://github.com/o2alexanderfedin/slicefs) content-addressed
+filesystem and the [Jujutsu](https://github.com/jj-vcs/jj) version control
+engine.** It is designed to version whole engineering workspaces, including
+source code, binary artifacts, large datasets and dependencies, without
+requiring a complete physical copy of every revision.
 
-## Development
+> Status: **early development / pre-alpha.** The repository is private while
+> implementation and qualification are underway. Do not store irreplaceable
+> data or use SliceVCS in production yet.
 
-The first product crate uses pinned sibling source checkouts rather than
-forking either upstream. Check out Jujutsu at
-`7c41378fabc3603d72c4b77fc3ab77cc0aab1412` in `../jj` and SliceFS at
-`b09850e4621a3a94cf9fba5961dbd458a0e74359` in `../slicefs`.
-Build/test on Rust 1.100.0 (Linux x86_64 first). The runner resolves dependencies,
-records Cargo.lock and runs the test gates on an isolated Mac Pro Linux
-container. The committed lock file and release packaging are still pending.
+## Why SliceVCS?
+
+Traditional version control is optimized primarily for source trees and local
+working copies. Git partial clone and sparse checkout can reduce these costs,
+but very large repositories and binary-heavy, rapidly changing environments
+still create difficult tradeoffs between materialization, network transfer,
+history and storage.
+
+SliceVCS takes a filesystem-first approach: common content is stored once,
+revisions describe immutable trees, and a workspace can expose the selected
+revision through a filesystem projection. The goal is to retrieve only the
+data an application actually accesses while preserving normal engineering
+workflows and meaningful version history.
+
+Potential applications include:
+
+- Large monorepos with code, build outputs and dependencies.
+- AI-agent development with many independent, inexpensive workspaces.
+- Versioned datasets, model artifacts and reproducible experiments.
+- Build and release environments that can be inspected or rolled back without
+  reconstructing the entire tree.
+- Distributed collaboration over local or object-backed SliceFS stores.
+
+These are target use cases, not performance claims or completed features.
+
+## Architecture
+
+| Layer | Responsibility |
+| --- | --- |
+| VCS semantics | Jujutsu commit graph, changes, operation history and CLI |
+| Content store | SliceFS content-defined chunking, immutable IDs and deduplication |
+| Working copy | Native projected view with an explicit revision root; writable overlay planned |
+| Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
+| Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
+| Interoperability | Planned Git import/export and transport; stock Git is not yet a drop-in client |
+
+The native projection does not synthesize a Git object database. Jujutsu
+supplies VCS behavior through its existing Rust extension points rather than
+requiring SliceVCS to rewrite the entire CLI. Git interoperability is a
+separate compatibility boundary, not a promise that every Git tool can read a
+native SliceVCS repository today.
+
+## Implementation status
+
+- **Experiment:** byte-identical historical reads via the SliceFS library;
+  deduplicated binary content; persistent read-only logical working-copy
+  projection and root switching without a materialized full tree.
+- **Product foundation:** native repository format, fail-closed format
+  validation, a dedicated CLI binary and read-only Linux FUSE projection;
+  real mounted qualification is pending. No production durability claim.
+- **Next:** writable overlays, durable journals, change-set snapshots,
+  conflict handling and native metadata/operation retention.
+- **Later:** distributed synchronization, ACLs, interoperability and
+  representative scale/real-workload benchmarks.
+
+The repository tracks the implementation in
+[epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1).
+See [product foundation PR #17](https://github.com/o2alexanderfedin/slicevcs/pull/17)
+for the current implementation branch and its validation status. The branch's
+`docs/architecture.md` records the architecture and acceptance gates.
+Features not in a qualified release are not represented as shipped.
+
+## Build the current development implementation
+
+Development is initially on Linux x86-64 with Rust 1.100.0. The product crate
+is being integrated on `product/foundation`; until that PR merges into
+`develop`, use the PR branch to build the experimental CLI.
+
+Clone the three repositories into sibling directories. The pinned dependency
+revisions currently used by the implementation are:
 
 ```sh
+git clone https://github.com/o2alexanderfedin/slicevcs.git
+git clone https://github.com/jj-vcs/jj.git
+git clone https://github.com/o2alexanderfedin/slicefs.git
+git -C jj checkout 7c41378fabc3603d72c4b77fc3ab77cc0aab1412
+git -C slicefs checkout b09850e4621a3a94cf9fba5961dbd458a0e74359
+cd slicevcs
+git switch product/foundation  # until the implementation PR is merged
 cargo build -p slicevcs
 cargo test -p slicevcs
 ```
 
-The binary offers Jujutsu commands and SliceVCS-specific `init-slice`,
-`project-add`, `project-read` and `project-mount` commands. Use disposable
-repositories only; this milestone has no network service, writable projection,
-cross-client guarantee or supported migration from the experiment.
+Linux FUSE runtime testing requires a functioning `/dev/fuse`, FUSE3 and
+normal build dependencies. The current Cargo.lock is a qualification task;
+no reproducible release build is promised until its pinned dependency
+resolution has been verified. The initial read-only mount is experimental.
+
+### Example (disposable test repository only)
+
+From the built workspace, use the absolute binary path:
+
+```sh
+BIN="$PWD/target/debug/slicevcs"
+WORK=$(mktemp -d)
+mkdir "$WORK/source"
+cd "$WORK/source"
+"$BIN" init-slice
+printf 'version one\n' > hello.txt
+"$BIN" commit -m "First version"
+"$BIN" log
+"$BIN" project-add "$WORK/projected"
+cd "$WORK/projected"
+"$BIN" project-read hello.txt
+mkdir "$WORK/mount"
+"$BIN" project-mount "$WORK/mount"
+# In a separate terminal, inspect the mounted path; unmount when finished:
+# fusermount3 -u "$WORK/mount"
+```
+
+The projected mount is read-only. There is no supported migration,
+production remote server, encryption or GC guarantee. Data retention
+and garbage collection are distinct from cache eviction; GC is deliberately
+disabled for the initial SliceVCS repository format until history reachability
+and recovery have been qualified.
+
+## Contributing
+
+Use [GitFlow](CONTRIBUTING.md): branch from `develop`, submit a pull request,
+run relevant integrity and workload tests; release/hotfix branches target
+`main`. See [AGENTS.md](AGENTS.md) for repository workflow instructions.
+The project is not accepting external contributions while private.
+
+## License
+
+Original SliceVCS source and documentation are available, at your option,
+under either:
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+SPDX: `MIT OR Apache-2.0`. Dependencies and any bundled third-party material
+retain their own licensing terms. Jujutsu is Apache-2.0; SliceFS offers
+MIT or Apache-2.0. Preserve applicable upstream copyright and license
+notices when distributing a combined build. This license choice does not
+change the repository's private visibility or grant access to it.
