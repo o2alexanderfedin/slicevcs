@@ -1,0 +1,564 @@
+[
+  {
+    "chunk_store_components": {
+      "branch": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "gc": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lease": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "local": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-branch": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-gc": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-lease": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-moved": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-name": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-pack": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-snap": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "moved": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "name": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "pack": {
+        "allocated": 167649280,
+        "apparent": 110446005
+      },
+      "snap": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "temp": {
+        "allocated": 0,
+        "apparent": 0
+      }
+    },
+    "git_baseline": {
+      "after_only": 0,
+      "archive_seconds": 0.03754288200070732,
+      "before_only": 0,
+      "branches": 64,
+      "captured_only_vs_after": 0,
+      "captured_only_vs_before": 0,
+      "captured_refs": 677,
+      "clone_seconds": 7.453509319002478,
+      "default_commit": "d16bac137258a06c3061d5f57f6c6a02377b2dc8",
+      "default_ref": "refs/heads/main",
+      "default_tree_git_archive_tar_bytes": 55336960,
+      "default_tree_tar_sha256": "7e1e9a3eafdb13a3ab1db0d23425a321dd0a93a8f2ac7e4ff5e91784aefc1977",
+      "git_version": "git version 2.56.1",
+      "matches_after": true,
+      "matches_before": true,
+      "merge_commits": 965,
+      "mirror_allocated_bytes": 61689856,
+      "mirror_apparent_bytes": 61627430,
+      "mirror_tar_sha256": "6bc82fec727d0d8d62ea7aa908df8a62f19d570987d3ee3c0976d91a7df500ab",
+      "objects_by_type": {
+        "blob": {
+          "canonical_bytes": 559107676,
+          "count": 16067,
+          "object_disk_bytes": 55815290,
+          "payload_bytes": 558937723
+        },
+        "commit": {
+          "canonical_bytes": 3801503,
+          "count": 5508,
+          "object_disk_bytes": 2365088,
+          "payload_bytes": 3739814
+        },
+        "tag": {
+          "canonical_bytes": 4088,
+          "count": 15,
+          "object_disk_bytes": 3047,
+          "payload_bytes": 3968
+        },
+        "tree": {
+          "canonical_bytes": 14580571,
+          "count": 24008,
+          "object_disk_bytes": 1914016,
+          "payload_bytes": 14363747
+        }
+      },
+      "other_refs": 598,
+      "reachable_commits": 5508,
+      "reachable_objects": 45598,
+      "remote_stable": true,
+      "tags": 15,
+      "total_canonical_object_bytes": 577493838,
+      "uncompressed_mirror_tar_bytes": 61655040
+    },
+    "git_pack_summary": {
+      "delta_depth_histogram": {
+        "blob:0": 4596,
+        "blob:1": 3510,
+        "blob:10": 160,
+        "blob:11": 127,
+        "blob:12": 98,
+        "blob:13": 76,
+        "blob:14": 63,
+        "blob:15": 34,
+        "blob:16": 34,
+        "blob:17": 35,
+        "blob:18": 25,
+        "blob:19": 10,
+        "blob:2": 2231,
+        "blob:20": 15,
+        "blob:21": 12,
+        "blob:22": 14,
+        "blob:23": 10,
+        "blob:24": 8,
+        "blob:25": 3,
+        "blob:26": 9,
+        "blob:27": 3,
+        "blob:28": 3,
+        "blob:29": 4,
+        "blob:3": 1584,
+        "blob:30": 9,
+        "blob:31": 8,
+        "blob:32": 2,
+        "blob:4": 1131,
+        "blob:5": 804,
+        "blob:6": 546,
+        "blob:7": 409,
+        "blob:8": 280,
+        "blob:9": 214,
+        "commit:0": 5239,
+        "commit:1": 245,
+        "commit:2": 20,
+        "commit:3": 3,
+        "commit:4": 1,
+        "tag:0": 15,
+        "tree:0": 4409,
+        "tree:1": 2808,
+        "tree:10": 658,
+        "tree:11": 604,
+        "tree:12": 541,
+        "tree:13": 366,
+        "tree:14": 372,
+        "tree:15": 299,
+        "tree:16": 317,
+        "tree:17": 191,
+        "tree:18": 192,
+        "tree:19": 184,
+        "tree:2": 2754,
+        "tree:20": 156,
+        "tree:21": 139,
+        "tree:22": 94,
+        "tree:23": 96,
+        "tree:24": 99,
+        "tree:25": 122,
+        "tree:26": 72,
+        "tree:27": 63,
+        "tree:28": 47,
+        "tree:29": 32,
+        "tree:3": 1947,
+        "tree:30": 24,
+        "tree:31": 23,
+        "tree:32": 17,
+        "tree:33": 22,
+        "tree:34": 13,
+        "tree:35": 7,
+        "tree:36": 4,
+        "tree:37": 3,
+        "tree:38": 12,
+        "tree:39": 12,
+        "tree:4": 1671,
+        "tree:40": 3,
+        "tree:41": 2,
+        "tree:5": 1498,
+        "tree:6": 1342,
+        "tree:7": 1094,
+        "tree:8": 870,
+        "tree:9": 829
+      },
+      "objects_by_type": {
+        "blob": 16067,
+        "commit": 5508,
+        "tag": 15,
+        "tree": 24008
+      },
+      "packed_record_bytes_by_type": {
+        "blob": 55815290,
+        "commit": 2365088,
+        "tag": 3047,
+        "tree": 1914016
+      },
+      "verify_pack_reported_object_bytes_by_type": {
+        "blob": 162507283,
+        "commit": 3670386,
+        "tag": 3968,
+        "tree": 1741375
+      }
+    },
+    "git_reextracted_allocated_bytes": 61689856,
+    "git_reextracted_apparent_bytes": 61627430,
+    "import_time": "CORPUS_IMPORT_WALL=41.48 CORPUS_IMPORT_PEAK_RSS_KB=186780",
+    "native_store_allocated_bytes": 318787584,
+    "native_store_apparent_bytes": 166290141,
+    "native_total_allocated_bytes": 319508480,
+    "native_total_apparent_bytes": 166939492,
+    "objects": {
+      "blob": 16067,
+      "commit": 5508,
+      "tag": 15,
+      "tree": 24008
+    },
+    "refs": 677,
+    "storage_mode": "legacy-simple",
+    "store_components": {
+      "commits": {
+        "allocated": 22564864,
+        "apparent": 3515173
+      },
+      "conflicts": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "files": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "git-import-v1": {
+        "allocated": 28737536,
+        "apparent": 28735317
+      },
+      "slice-chunks": {
+        "allocated": 167649280,
+        "apparent": 110446005
+      },
+      "slicevcs-format": {
+        "allocated": 4096,
+        "apparent": 76
+      },
+      "symlinks": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "trees": {
+        "allocated": 99827712,
+        "apparent": 23593551
+      },
+      "type": {
+        "allocated": 4096,
+        "apparent": 19
+      }
+    },
+    "verify_time": "CORPUS_REOPEN_VERIFY_WALL=28.08 CORPUS_VERIFY_PEAK_RSS_KB=186856"
+  },
+  {
+    "chunk_store_components": {
+      "branch": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "gc": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lease": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "local": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-branch": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-gc": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-lease": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-moved": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-name": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-pack": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "lock-snap": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "moved": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "name": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "pack": {
+        "allocated": 350375936,
+        "apparent": 140367842
+      },
+      "snap": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "temp": {
+        "allocated": 0,
+        "apparent": 0
+      }
+    },
+    "git_baseline": {
+      "after_only": 0,
+      "archive_seconds": 0.03754288200070732,
+      "before_only": 0,
+      "branches": 64,
+      "captured_only_vs_after": 0,
+      "captured_only_vs_before": 0,
+      "captured_refs": 677,
+      "clone_seconds": 7.453509319002478,
+      "default_commit": "d16bac137258a06c3061d5f57f6c6a02377b2dc8",
+      "default_ref": "refs/heads/main",
+      "default_tree_git_archive_tar_bytes": 55336960,
+      "default_tree_tar_sha256": "7e1e9a3eafdb13a3ab1db0d23425a321dd0a93a8f2ac7e4ff5e91784aefc1977",
+      "git_version": "git version 2.56.1",
+      "matches_after": true,
+      "matches_before": true,
+      "merge_commits": 965,
+      "mirror_allocated_bytes": 61689856,
+      "mirror_apparent_bytes": 61627430,
+      "mirror_tar_sha256": "6bc82fec727d0d8d62ea7aa908df8a62f19d570987d3ee3c0976d91a7df500ab",
+      "objects_by_type": {
+        "blob": {
+          "canonical_bytes": 559107676,
+          "count": 16067,
+          "object_disk_bytes": 55815290,
+          "payload_bytes": 558937723
+        },
+        "commit": {
+          "canonical_bytes": 3801503,
+          "count": 5508,
+          "object_disk_bytes": 2365088,
+          "payload_bytes": 3739814
+        },
+        "tag": {
+          "canonical_bytes": 4088,
+          "count": 15,
+          "object_disk_bytes": 3047,
+          "payload_bytes": 3968
+        },
+        "tree": {
+          "canonical_bytes": 14580571,
+          "count": 24008,
+          "object_disk_bytes": 1914016,
+          "payload_bytes": 14363747
+        }
+      },
+      "other_refs": 598,
+      "reachable_commits": 5508,
+      "reachable_objects": 45598,
+      "remote_stable": true,
+      "tags": 15,
+      "total_canonical_object_bytes": 577493838,
+      "uncompressed_mirror_tar_bytes": 61655040
+    },
+    "git_pack_summary": {
+      "delta_depth_histogram": {
+        "blob:0": 4596,
+        "blob:1": 3510,
+        "blob:10": 160,
+        "blob:11": 127,
+        "blob:12": 98,
+        "blob:13": 76,
+        "blob:14": 63,
+        "blob:15": 34,
+        "blob:16": 34,
+        "blob:17": 35,
+        "blob:18": 25,
+        "blob:19": 10,
+        "blob:2": 2231,
+        "blob:20": 15,
+        "blob:21": 12,
+        "blob:22": 14,
+        "blob:23": 10,
+        "blob:24": 8,
+        "blob:25": 3,
+        "blob:26": 9,
+        "blob:27": 3,
+        "blob:28": 3,
+        "blob:29": 4,
+        "blob:3": 1584,
+        "blob:30": 9,
+        "blob:31": 8,
+        "blob:32": 2,
+        "blob:4": 1131,
+        "blob:5": 804,
+        "blob:6": 546,
+        "blob:7": 409,
+        "blob:8": 280,
+        "blob:9": 214,
+        "commit:0": 5239,
+        "commit:1": 245,
+        "commit:2": 20,
+        "commit:3": 3,
+        "commit:4": 1,
+        "tag:0": 15,
+        "tree:0": 4409,
+        "tree:1": 2808,
+        "tree:10": 658,
+        "tree:11": 604,
+        "tree:12": 541,
+        "tree:13": 366,
+        "tree:14": 372,
+        "tree:15": 299,
+        "tree:16": 317,
+        "tree:17": 191,
+        "tree:18": 192,
+        "tree:19": 184,
+        "tree:2": 2754,
+        "tree:20": 156,
+        "tree:21": 139,
+        "tree:22": 94,
+        "tree:23": 96,
+        "tree:24": 99,
+        "tree:25": 122,
+        "tree:26": 72,
+        "tree:27": 63,
+        "tree:28": 47,
+        "tree:29": 32,
+        "tree:3": 1947,
+        "tree:30": 24,
+        "tree:31": 23,
+        "tree:32": 17,
+        "tree:33": 22,
+        "tree:34": 13,
+        "tree:35": 7,
+        "tree:36": 4,
+        "tree:37": 3,
+        "tree:38": 12,
+        "tree:39": 12,
+        "tree:4": 1671,
+        "tree:40": 3,
+        "tree:41": 2,
+        "tree:5": 1498,
+        "tree:6": 1342,
+        "tree:7": 1094,
+        "tree:8": 870,
+        "tree:9": 829
+      },
+      "objects_by_type": {
+        "blob": 16067,
+        "commit": 5508,
+        "tag": 15,
+        "tree": 24008
+      },
+      "packed_record_bytes_by_type": {
+        "blob": 55815290,
+        "commit": 2365088,
+        "tag": 3047,
+        "tree": 1914016
+      },
+      "verify_pack_reported_object_bytes_by_type": {
+        "blob": 162507283,
+        "commit": 3670386,
+        "tag": 3968,
+        "tree": 1741375
+      }
+    },
+    "git_reextracted_allocated_bytes": 61689856,
+    "git_reextracted_apparent_bytes": 61627430,
+    "import_time": "CORPUS_IMPORT_WALL=56.98 CORPUS_IMPORT_PEAK_RSS_KB=186732",
+    "native_store_allocated_bytes": 404402176,
+    "native_store_apparent_bytes": 175331366,
+    "native_total_allocated_bytes": 405123072,
+    "native_total_apparent_bytes": 175980717,
+    "objects": {
+      "blob": 16067,
+      "commit": 5508,
+      "tag": 15,
+      "tree": 24008
+    },
+    "refs": 677,
+    "storage_mode": "packed-trees-v1",
+    "store_components": {
+      "commits": {
+        "allocated": 22564864,
+        "apparent": 3515173
+      },
+      "conflicts": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "files": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "git-import-v1": {
+        "allocated": 28737536,
+        "apparent": 28735317
+      },
+      "packed-tree-index": {
+        "allocated": 2715648,
+        "apparent": 2712923
+      },
+      "slice-chunks": {
+        "allocated": 350375936,
+        "apparent": 140367842
+      },
+      "slicevcs-format": {
+        "allocated": 4096,
+        "apparent": 92
+      },
+      "symlinks": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "trees": {
+        "allocated": 0,
+        "apparent": 0
+      },
+      "type": {
+        "allocated": 4096,
+        "apparent": 19
+      }
+    },
+    "verify_time": "CORPUS_REOPEN_VERIFY_WALL=37.61 CORPUS_VERIFY_PEAK_RSS_KB=187120"
+  }
+]
