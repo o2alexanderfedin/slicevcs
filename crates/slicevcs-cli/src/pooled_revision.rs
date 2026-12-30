@@ -23,6 +23,11 @@ fn check_type(path:&Path, expected:&str)->io::Result<()> {
     Ok(())
 }
 pub(crate) async fn open(repo:&Path,id:&str, max_commits:usize, merge_options:MergeOptions)->io::Result<Projection> {
+    open_bound(repo,id,max_commits,merge_options,None).await.map(|(view,_)|view)
+}
+// Optional bookmark admission checks the *same* immutable operation read
+// used for ancestry. It cannot race another cooperating pooled writer.
+pub(crate) async fn open_bound(repo:&Path,id:&str,max_commits:usize,merge_options:MergeOptions,bookmark:Option<&str>)->io::Result<(Projection,String)> {
     if !(1..=1_000_000).contains(&max_commits) {return Err(invalid("max-commits must be between 1 and 1000000"));}
     dir(repo)?;
     let path=repo.join("store");
@@ -31,7 +36,7 @@ pub(crate) async fn open(repo:&Path,id:&str, max_commits:usize, merge_options:Me
     let backend=SliceBackend::load_pooled_readonly(&path).map_err(map)?;
     check_type(&path,SliceBackend::NAME)?;
     let store=Store::new(Box::new(backend),Signer::new(None,Vec::new()),merge_options);
-    let id=CommitId::try_from_hex(id).filter(|i|i.as_bytes().len()==store.commit_id_length())
+    let id=CommitId::try_from_hex(id).filter(|i|i.as_bytes().len()==store.commit_id_length() && (bookmark.is_none() || i.hex()==id))
         .ok_or_else(||invalid("expected full native commit ID"))?;
     let heads_path=repo.join("op_heads");
     check_type(&heads_path,SimpleOpHeadsStore::NAME)?;
@@ -47,6 +52,14 @@ pub(crate) async fn open(repo:&Path,id:&str, max_commits:usize, merge_options:Me
     if head.as_bytes().len()!=op_store.root_operation_id().as_bytes().len(){return Err(invalid("invalid operation head ID length"));}
     let op=op_store.read_operation(head).await.map_err(map)?;
     let view=op_store.read_view(&op.view_id).await.map_err(map)?;
+    if let Some(name)=bookmark {
+        crate::ref_publication::check_name(name)?;
+        let found=view.local_bookmarks.iter().find(|(n,_)|n.as_str()==name)
+            .and_then(|(_,target)|target.as_resolved())
+            .and_then(|target|target.as_ref());
+        if found!=Some(&id){return Err(invalid("overlay base is not the current resolved bookmark head"));}
+    }
+    let generation=head.hex();
     // Deliberately narrower than the regular mount-revision index lookup:
     // only visible heads in the current published operation and their actual
     // ancestors. A raw local commit file (including an orphan) is insufficient.
@@ -69,7 +82,7 @@ pub(crate) async fn open(repo:&Path,id:&str, max_commits:usize, merge_options:Me
             let root=commit.tree().tree_ids().as_resolved().cloned()
                 .ok_or_else(||invalid("unresolved conflict tree cannot be projected"))?;
             store.get_tree(RepoPathBuf::root(),&root).await.map_err(map)?;
-            return Projection::fixed(store,root);
+            return Ok((Projection::fixed(store,root)?,generation));
         }
         for parent in commit.parent_ids() {enqueue(parent.clone(),store.commit_id_length(),max_commits,&mut seen,&mut queue)?;}
     }
