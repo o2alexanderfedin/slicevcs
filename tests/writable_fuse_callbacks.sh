@@ -65,9 +65,21 @@ with open(m/"base","ab",buffering=0) as f:
     f.write(b"!")
     os.fsync(f.fileno())
 assert (m/"base").read_bytes()==b"abXY!"
-with open(m/"base","wb",buffering=0) as f:
-    f.write(b"truncated")
-    os.fsync(f.fileno())
+# A fresh O_TRUNC writer must see the newly truncated root, not inherit
+# a stale pre-truncate generation. Other open handles must remain pinned.
+before_trunc=os.open(m/"base",os.O_RDONLY)
+stale_trunc=os.open(m/"base",os.O_RDWR)
+try:
+    with open(m/"base","wb",buffering=0) as f:
+        assert os.fstat(f.fileno()).st_size==0
+        assert os.pread(before_trunc,5,0)==b"abXY!"
+        fail(lambda:os.pwrite(stale_trunc,b"BAD",0),{errno.ESTALE})
+        f.write(b"truncated")
+        os.fsync(f.fileno())
+    assert os.pread(before_trunc,5,0)==b"abXY!"
+finally:
+    os.close(stale_trunc)
+    os.close(before_trunc)
 assert (m/"base").read_bytes()==b"truncated"
 fd=os.open(m/"created",os.O_CREAT|os.O_EXCL|os.O_RDWR,0o644)
 try:
