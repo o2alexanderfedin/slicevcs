@@ -14,12 +14,14 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
-**Try it:** [v0.1.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.1.0) provides the initial read-only Linux FUSE prototype. Use disposable test data only.
+**Try it:** [v0.2.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0) provides a qualified Linux x86-64 GNU binary, including experimental opt-in writable FUSE, independent local pooled workspaces, full-history Git import and imported-history-only export. Use disposable test data only. See the [v0.2.0 release notes](docs/releases/v0.2.0.md) for the exact qualification, compatibility and performance boundaries.
 
-**Verified since v0.1.0 (on `develop`, not yet released):** the [full-history Git import benchmark](https://github.com/o2alexanderfedin/slicevcs/blob/develop/docs/benchmarks/full-slicefs-history.md) preserved and independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. [Integrated qualification #49](https://github.com/o2alexanderfedin/slicevcs/pull/49) also verified independent local repositories sharing a deduplicated pool, staged edits, conditional publication and historical replay. This is a trusted local test, not a remote multi-tenant guarantee.
+**Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
 For evaluation, supported workflows, compatibility boundaries and contribution
-entry points, see the [Adoption guide](docs/adoption.md).
+entry points, see the [Adoption guide](docs/adoption.md). Product requirements,
+architecture and tracked delivery gates are in the [PRD](docs/prd.md),
+[technical architecture](docs/architecture.md) and [roadmap](docs/roadmap.md).
 
 ## Why SliceVCS?
 
@@ -49,8 +51,8 @@ engineer, CI job or AI coding agent. SliceVCS aims to expose the selected tree
 through a lazy filesystem projection, share content across branches and create
 independent workspaces without duplicating unchanged files. This is especially
 interesting for code, build scripts, dependencies, generated outputs, binaries,
-and test data in one versioned tree. Existing read-only projection tests do not
-yet establish monorepo-scale performance or writable workspace isolation.
+and test data in one versioned tree. Existing read-only and writable projection tests are local and do not establish
+monorepo-scale performance or remote/multi-tenant isolation.
 
 ### Multi-root storage: independent repositories, shared content
 
@@ -61,9 +63,10 @@ identical chunks can be shared across repositories as well as across revisions.
 The goal is shared physical storage without forcing independent projects into
 one monorepo or combining their histories. Repository identity, authorization,
 retention and publication boundaries must remain separate even when content is
-physically deduplicated. Native cross-repository pooling has passed trusted local qualification on
-`develop`; these tests serialize backend lifetimes. Production multi-tenant
-access isolation and concurrent writable mounts are not yet qualified.
+physically deduplicated. Native cross-repository pooling, simultaneous immutable pooled mounts and
+independent local staging have passed trusted local qualification. Pooled
+publication uses exclusive writer admission; production multi-tenant access
+isolation and concurrent writable pooled mounts are not qualified.
 
 Potential applications include:
 
@@ -94,11 +97,11 @@ End-to-end remote SliceVCS qualification remains pending.
 | --- | --- |
 | VCS semantics | Jujutsu commit graph, changes, operation history and CLI |
 | Content store | SliceFS content-defined chunking, immutable IDs and deduplication |
-| Repository roots | Independent histories and shared content pool qualified locally on `develop`; production authorization boundaries planned |
-| Working copy | Native read-only projection and staged CLI edits qualified on `develop`; writable FUSE qualification pending |
+| Repository roots | Independent histories and shared content pool qualified locally; production authorization boundaries planned |
+| Working copy | Native read-only projection, staged CLI edits and bounded opt-in regular-file writable Linux FUSE qualified locally |
 | Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
 | Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
-| Interoperability | Full-history Git import qualified on `develop`; export and transport planned; stock Git is not yet a drop-in client |
+| Interoperability | Full-history Git import and imported-history-only export qualified locally; native export/transport planned; stock Git is not a drop-in client |
 
 The native projection does not synthesize a Git object database. Jujutsu
 supplies VCS behavior through its existing Rust extension points rather than
@@ -108,59 +111,50 @@ native SliceVCS repository today.
 
 ## Implementation status
 
-- **Experiment:** byte-identical historical reads via the SliceFS library;
-  deduplicated binary content; persistent read-only logical working-copy
-  projection and root switching without a materialized full tree.
-- **Product foundation:** native repository format, fail-closed format
-  validation, a dedicated CLI binary and read-only Linux FUSE projection;
-  real Linux FUSE read-only qualification passed. No production durability claim.
-- **Qualified on `develop` (unreleased):** full-history Git import and
-  verification, fixed historical FUSE mounts, shared local multi-root pools,
-  CLI staging, conditional ref publication, metadata diff, history-retention
-  inventory and offline workspace replay ([qualification #49](https://github.com/o2alexanderfedin/slicevcs/pull/49)).
-- **Implemented, qualification pending:** writable FUSE callbacks, concurrent
-  immutable pooled views, durable signed proposals ([#55](https://github.com/o2alexanderfedin/slicevcs/pull/55)); atomic editor saves and conditional pooled
-  staging publication ([#61](https://github.com/o2alexanderfedin/slicevcs/pull/61)).
-- **Later:** concurrent writable pooled mounts, authenticated remote synchronization,
-  production ACL enforcement, safe history-aware GC, Git export/transport and
-  representative scale/real-workload benchmarks.
+- **Qualified in v0.2.0:** native local history, full-history Git import,
+  immutable historical Linux FUSE mounts, shared trusted local multi-root
+  pools, independent CLI staging and conditional publication; metadata diff,
+  retention inventory and offline replay of stored executable bytes.
+- **Qualified experimental editing:** opt-in bounded regular-file writable
+  FUSE with stale-writer rejection, pinned old read handles and same-directory
+  atomic rename/replace. Simultaneous immutable pooled views and independent
+  staged writers are supported for the tested local configurations.
+- **Qualified interoperability and onboarding:** export previously imported,
+  unmodified Git history to a fresh bare Git repository, preserving object
+  IDs and refs; reproducible pinned source bootstrap. Export of new native
+  commits, general Git transport and continuous mirroring are separate work.
+- **Later:** general writable POSIX conformance, concurrent writable pooled
+  mounts, authenticated remote synchronization, production ACL enforcement,
+  safe history-aware GC and representative scale/real-workload benchmarks.
 
-The repository tracks the implementation in
-[epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1).
-See [product foundation PR #17](https://github.com/o2alexanderfedin/slicevcs/pull/17)
-for the qualification evidence. [Architecture](docs/architecture.md) records the architecture and acceptance gates.
-Features not in a qualified release are not represented as shipped.
+Track the implementation in [epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1).
+See [architecture](docs/architecture.md), [adoption guide](docs/adoption.md)
+and [release notes](docs/releases/v0.2.0.md) for the acceptance boundaries.
 
-## Build the current development implementation
+## Build from source
 
-Development is initially on Linux x86-64 with Rust 1.100.0. The initial
-product CLI is available on the release line after the foundation qualification.
-
-Clone the three repositories into sibling directories. The pinned dependency
-revisions currently used by the implementation are:
+Development is initially on Linux x86-64 with Rust 1.100.0.
+The source bootstrap checks out pinned Jujutsu and SliceFS dependencies in
+sibling directories; it never overwrites mismatched or dirty existing checkouts.
 
 ```sh
 git clone https://github.com/o2alexanderfedin/slicevcs.git
-git clone https://github.com/jj-vcs/jj.git
-git clone https://github.com/o2alexanderfedin/slicefs.git
-git -C jj checkout 7c41378fabc3603d72c4b77fc3ab77cc0aab1412
-git -C slicefs checkout b09850e4621a3a94cf9fba5961dbd458a0e74359
 cd slicevcs
-git switch main  # release source; develop contains ongoing work
-cargo build --locked -p slicevcs
-cargo test --locked -p slicevcs
+git checkout v0.2.0  # or develop for ongoing work
+./scripts/bootstrap.sh --release
+./scripts/bootstrap.sh --test
 ```
 
-Linux FUSE runtime testing requires a functioning `/dev/fuse`, FUSE3 and
-normal build dependencies. The exact resolved Cargo.lock is committed; the locked debug build and
-Linux FUSE tests have passed. Release binary qualification is separate. The initial read-only mount is experimental.
+See [build guide](docs/build.md) for prerequisites and no-clobber behavior.
+Linux mounted tests require an actual `/dev/fuse`, FUSE3 and appropriate
+permissions; compiled code alone does not qualify mounted behavior.
 
 ### Example (disposable test repository only)
 
 From the built workspace, use the absolute binary path:
 
 ```sh
-BIN="$PWD/target/debug/slicevcs"
+BIN="$PWD/target/release/slicevcs"
 WORK=$(mktemp -d)
 mkdir "$WORK/source"
 cd "$WORK/source"
@@ -177,11 +171,13 @@ mkdir "$WORK/mount"
 # fusermount3 -u "$WORK/mount"
 ```
 
-The projected mount in the tagged release is read-only. The verified Git
-importer is on `develop`, not included in v0.1.0. There is no production
-remote server, encryption or GC guarantee. Data retention
-and garbage collection are distinct from cache eviction; GC is deliberately
-disabled for the initial SliceVCS repository format until history reachability
+The default projected mount remains read-only. Bounded writable projections
+require an explicit opt-in; see [writable FUSE limitations](docs/design/writable-fuse-callbacks.md).
+The Git importer and imported-history-only export are included, but existing
+Git tools cannot read the native store directly. There is no production
+remote server, encryption or GC guarantee. Data retention and garbage
+collection are distinct from cache eviction; native destructive GC and
+operation-history pruning are deliberately refused until safe reachability
 and recovery have been qualified.
 
 ## Contributing

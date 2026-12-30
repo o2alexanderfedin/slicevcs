@@ -1,6 +1,6 @@
 //! Jujutsu backend adapter. File content is native SliceFS; metadata uses the
 //! pinned interim SimpleBackend until the production metadata milestone.
-use std::{fmt, io, path::Path, pin::Pin, sync::Arc, time::SystemTime};
+use std::{fmt, io, path::{Path, PathBuf}, pin::Pin, sync::Arc, time::SystemTime};
 use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::BoxStream};
 use jj_core::object_id::ObjectId;
@@ -21,6 +21,12 @@ fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError
 pub(crate) struct SliceBackend {
     meta: SimpleBackend,
     pub(crate) chunks: Arc<ChunkStore>,
+    path: PathBuf,
+    packed: Option<crate::packed_trees::PackedTrees>,
+    // Keep the lease after the chunk store, and share with detached read streams.
+    pool_guard: Option<Arc<std::fs::File>>,
+    readonly: bool,
+    _reader_scratch: Option<Arc<tempfile::TempDir>>,
 }
 impl fmt::Debug for SliceBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -29,21 +35,76 @@ impl fmt::Debug for SliceBackend {
 }
 impl SliceBackend {
     pub(crate) const NAME: &'static str = "slicevcs-content-v1";
-    pub(crate) fn init(path: &Path) -> Result<Self, BackendInitError> {
+    pub(crate) fn init(path: &Path, packed_mode:bool) -> Result<Self, BackendInitError> {
+        Self::init_with_pool(path,packed_mode,None)
+    }
+    pub(crate) fn init_with_pool(path:&Path, packed_mode:bool, pool:Option<&Path>) -> Result<Self, BackendInitError> {
         crate::store_format::require_new(path).map_err(BackendInitError::new)?;
+        let attached=pool.map(|p| crate::pool::attach(p,path)).transpose().map_err(BackendInitError::new)?;
+        let chunk_path=attached.as_ref().map(|p| p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let meta = SimpleBackend::init(path);
-        let chunks = ChunkStore::open(&path.join("slice-chunks"), Options::default())
-            .map_err(BackendInitError::new)?;
+        let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendInitError::new)?;
         chunks.sync().map_err(BackendInitError::new)?;
-        crate::store_format::publish(path).map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks) })
+        let packed=if packed_mode {Some(crate::packed_trees::PackedTrees::init(path).map_err(BackendInitError::new)?)}else{None};
+        if attached.is_some() {crate::store_format::publish_pooled(path,packed_mode)}
+        else if packed_mode {crate::store_format::publish_packed(path)}
+        else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
+        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed,
+            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None })
+    }
+    // Before publishing a local overlay root, flush each newly referenced
+    // legacy ancestor metadata object. Packed-tree writes already sync their
+    // data and index before returning; no changes to either store format.
+    pub(crate) fn sync_projected_tree(&self, id: &TreeId) -> io::Result<()> {
+        if self.readonly { return Err(io::Error::other("immutable pooled view cannot sync staged tree")); }
+        if self.packed.is_some() && id != self.meta.empty_tree_id() { return Ok(()); }
+        let directory=self.path.join("trees");
+        std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
+        std::fs::File::open(directory)?.sync_all()
+    }
+    #[cfg(unix)]
+    pub(crate) fn is_pooled_writer(&self)->bool { self.pool_guard.is_some() && !self.readonly }
+    #[cfg(unix)]
+    pub(crate) fn sync_pooled_commit(&self,id:&CommitId)->io::Result<()> {
+        if !self.is_pooled_writer(){return Err(io::Error::other("exclusive pooled writer required"));}
+        let directory=self.path.join("commits");
+        std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
+        std::fs::File::open(directory)?.sync_all()
     }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
-        crate::store_format::validate(path).map_err(BackendLoadError::new)?;
-        let chunk_path = path.join("slice-chunks");
+        let mode=crate::store_format::validate_mode(path).map_err(BackendLoadError::new)?;
+        let attached=if mode.pooled {Some(crate::pool::load(path).map_err(BackendLoadError::new)?)}else{None};
+        let packed=if mode.packed{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
+        let chunk_path=attached.as_ref().map(|p|p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks) })
+        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed,
+            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None })
+    }
+    // Never registered as the generic JJ backend factory. Only explicitly
+    // immutable pooled views may acquire shared admission.
+    pub(crate) fn load_pooled_readonly(path:&Path) -> Result<Self,BackendLoadError> {
+        let mode=crate::store_format::validate_mode(path).map_err(BackendLoadError::new)?;
+        if !mode.pooled { return Err(BackendLoadError::new(io::Error::other("not a native pooled repository"))); }
+        let open=crate::pool::load_readonly(path).map_err(BackendLoadError::new)?;
+        let packed=if mode.packed {Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
+        // The pinned ChunkStore::prepare creates its scratch directory. Never
+        // supply shared pool/local/scratch for this explicit read-only front.
+        let scratch=Arc::new(tempfile::tempdir().map_err(BackendLoadError::new)?);
+        let chunks=ChunkStore::read_only_dir(&open.chunks,Options{
+            scratch:Some(scratch.path().to_owned()),..Options::default()
+        }).map_err(BackendLoadError::new)?;
+        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+            pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch)})
+    }
+    /// Standalone workspaces permit external CLI staging while mounted. A
+    /// read-only refresh of their durable pack inventory must not acquire an
+    /// overlapping writer lease or bypass a pooled repository's admission.
+    pub(crate) fn standalone_chunk_path(&self) -> Option<PathBuf> {
+        (!self.readonly && self.pool_guard.is_none()).then(|| self.path.join("slice-chunks"))
+    }
+    fn ensure_writable(&self)->BackendResult<()> {
+        if self.readonly {Err(BackendError::Unsupported("immutable pooled view cannot write".into()))}else{Ok(())}
     }
 }
 
@@ -53,6 +114,8 @@ struct StreamReader {
     chunks: Arc<ChunkStore>,
     reader: content::Reader,
     offset: u64,
+    _pool_guard: Option<Arc<std::fs::File>>,
+    _reader_scratch: Option<Arc<tempfile::TempDir>>,
 }
 impl io::Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -84,9 +147,10 @@ impl Backend for SliceBackend {
         })?;
         let reader = content::Reader::open(&self.chunks, &ObjectKey(bytes))
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
-        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0 })))
+        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone() })))
     }
     async fn write_file(&self, _path: &RepoPath, input: &mut (dyn AsyncRead + Send + Unpin)) -> BackendResult<FileId> {
+        self.ensure_writable()?;
         let mut stream = content::Stream::default();
         let mut buf = vec![0; 64 * 1024];
         loop {
@@ -102,19 +166,71 @@ impl Backend for SliceBackend {
     }
 
     async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> { self.meta.read_symlink(p,id).await }
-    async fn write_symlink(&self, p: &RepoPath, target: &str) -> BackendResult<SymlinkId> { self.meta.write_symlink(p,target).await }
+    async fn write_symlink(&self, p: &RepoPath, target: &str) -> BackendResult<SymlinkId> { self.ensure_writable()?; self.meta.write_symlink(p,target).await }
     async fn read_copy(&self, id: &CopyId) -> BackendResult<CopyHistory> { self.meta.read_copy(id).await }
-    async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.meta.write_copy(c).await }
+    async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.ensure_writable()?; self.meta.write_copy(c).await }
     async fn get_related_copies(&self, id: &CopyId) -> BackendResult<Vec<RelatedCopy>> { self.meta.get_related_copies(id).await }
-    async fn read_tree(&self, p: &RepoPath, id: &TreeId) -> BackendResult<Tree> { self.meta.read_tree(p,id).await }
-    async fn write_tree(&self, p: &RepoPath, t: &Tree) -> BackendResult<TreeId> { self.meta.write_tree(p,t).await }
+    async fn read_tree(&self, p: &RepoPath, id: &TreeId) -> BackendResult<Tree> {
+        if let Some(packed)=&self.packed {
+            // SimpleBackend initialization publishes the canonical empty tree.
+            if id==self.meta.empty_tree_id(){return self.meta.read_tree(p,id).await;}
+            return packed.read(&self.chunks,id).map_err(other);
+        }
+        if let Some(tree) = crate::gitlink_tree::read(&self.path, id).map_err(other)? { return Ok(tree); }
+        self.meta.read_tree(p,id).await
+    }
+    async fn write_tree(&self, p: &RepoPath, t: &Tree) -> BackendResult<TreeId> {
+        self.ensure_writable()?;
+        if let Some(packed)=&self.packed {
+            if t.is_empty(){return Ok(self.meta.empty_tree_id().clone());}
+            return packed.write(&self.chunks,t).map_err(other);
+        }
+        if crate::gitlink_tree::contains_gitlink(t) { return crate::gitlink_tree::write(&self.path, t).map_err(other); }
+        self.meta.write_tree(p,t).await
+    }
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit> { self.meta.read_commit(id).await }
-    async fn write_commit(&self, c: Commit, sign: Option<&mut SigningFn>) -> BackendResult<(CommitId, Commit)> { self.meta.write_commit(c,sign).await }
+    async fn write_commit(&self, c: Commit, sign: Option<&mut SigningFn>) -> BackendResult<(CommitId, Commit)> { self.ensure_writable()?; self.meta.write_commit(c,sign).await }
     fn get_copy_records(&self, p: Option<&[RepoPathBuf]>, root: &CommitId, head: &CommitId) -> BackendResult<BoxStream<'_,BackendResult<CopyRecord>>> {
         self.meta.get_copy_records(p,root,head)
     }
     async fn gc(&self, _heads: &[CommitId], _keep_newer: SystemTime) -> BackendResult<()> {
         // Refuse maintenance instead of silently reporting collection success.
         Err(BackendError::Unsupported("GC disabled until history-aware retention is qualified".into()))
+    }
+}
+
+#[cfg(all(test,unix))]
+mod readonly_pool_tests {
+    use super::*;
+    #[test]
+    fn direct_front_readers_reject_all_mutating_paths_and_keep_lease() {
+        use futures::executor::block_on;
+        let temp=tempfile::tempdir().unwrap();let root=temp.path();
+        let pool=root.join("pool");crate::pool::create(&pool).unwrap();
+        let path=root.join("a/.jj/repo/store");std::fs::create_dir_all(&path).unwrap();
+        let initial=SliceBackend::init_with_pool(&path,true,Some(&pool)).unwrap();
+        let bytes=b"immutable-pool-fixture";
+        let mut data=futures::io::Cursor::new(bytes.to_vec());
+        let id=block_on(initial.write_file(RepoPath::root(),&mut data)).unwrap();
+        assert!(SliceBackend::load_pooled_readonly(&path).is_err());drop(initial);
+        let a=SliceBackend::load_pooled_readonly(&path).unwrap();
+        let b=SliceBackend::load_pooled_readonly(&path).unwrap();
+        let mut read=block_on(a.read_file(RepoPath::root(),&id)).unwrap();
+        assert!(SliceBackend::load(&path).is_err());
+        let mut rejected=futures::io::Cursor::new(vec![1]);
+        assert!(block_on(b.write_file(RepoPath::root(),&mut rejected)).is_err());
+        assert!(block_on(b.write_tree(RepoPath::root(),&Tree::default())).is_err());
+        assert!(block_on(b.write_symlink(RepoPath::root(),"rejected")).is_err());
+        let copy=CopyHistory{current_path:RepoPathBuf::root(),parents:vec![],salt:vec![]};
+        assert!(matches!(block_on(b.write_copy(&copy)),Err(BackendError::Unsupported(s)) if s=="immutable pooled view cannot write"));
+        let root_commit=block_on(b.read_commit(b.root_commit_id())).unwrap();
+        assert!(matches!(block_on(b.write_commit(root_commit,None)),Err(BackendError::Unsupported(s)) if s=="immutable pooled view cannot write"));
+        assert!(block_on(b.gc(&[],SystemTime::now())).is_err());
+        drop(a);drop(b);
+        // Detached payload streams retain shared admission with their chunk front.
+        assert!(SliceBackend::load(&path).is_err());
+        let mut recovered=Vec::new();block_on(read.read_to_end(&mut recovered)).unwrap();
+        assert_eq!(recovered.as_slice(),bytes);drop(read);
+        assert!(SliceBackend::load(&path).is_ok());
     }
 }
