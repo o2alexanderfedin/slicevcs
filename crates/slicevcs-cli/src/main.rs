@@ -5,11 +5,14 @@ use jj_lib::{repo_path::RepoPath, ref_name::WorkspaceName, signing_factory::sign
 use backend::SliceBackend;
 mod backend;
 mod store_format;
+mod pool;
 mod git_source;
 mod git_import;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
+mod ref_publication;
+mod retention;
 
 mod projection;
 #[cfg(unix)]
@@ -17,20 +20,46 @@ mod projection_fuse;
 
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
-    InitSlice { #[arg(long)] packed_trees: bool },
+    /// Initialize a native repository, optionally attaching a trusted-local chunk pool.
+    InitSlice { #[arg(long)] packed_trees: bool, #[arg(long)] pool: Option<std::path::PathBuf> },
+    /// Initialize a new trusted-local shared content pool (no raw-object isolation).
+    PoolInit { directory: std::path::PathBuf },
     /// Import a complete local bare SHA-1 Git mirror into a new native repository.
     ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf, #[arg(long)] packed_trees: bool },
     /// Compare imported native history and exact bytes with its complete Git mirror.
     VerifyGitImport { source: std::path::PathBuf },
-    /// Add a read-only projected workspace to this native repository.
-    ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String },
+    /// Add a projected workspace; writable staging requires explicit opt-in.
+    ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
+    /// Stage an entire regular file from a local source into a writable projection.
+    ProjectWrite { path: String, source: std::path::PathBuf, #[arg(long)] replace: bool, #[arg(long)] executable: bool },
+    /// Stage removal of one regular file from a writable projection.
+    ProjectRemove { path: String },
+    /// Report baseline and staged tree IDs without snapshotting or publishing anything.
+    ProjectOverlayStatus,
     /// Read the selected projected root through SliceFS range reads, not the local disk.
     ProjectRead { path: String, #[arg(long, default_value_t=0)] offset: u64, #[arg(long)] length: Option<u64> },
     /// Mount the current workspace's lazy, read-only view at an empty directory.
     #[cfg(unix)]
     ProjectMount { mountpoint: std::path::PathBuf },
+    /// Inventory all reachable native history; read-only, never a reclamation plan.
+    RetentionInventory {
+        #[arg(long, default_value_t=1_000_000)]
+        max_objects: u64,
+        #[arg(long, default_value_t=4_398_046_511_104)]
+        max_verified_bytes: u64,
+    },
     /// Compare exact published native revisions as metadata-only JSONL (no checkout or payload reads).
     DiffRevisions { before: String, after: String, #[arg(long, default_value_t=1_000_000)] max_changes: u64 },
+    /// Read a local bookmark and its exact operation generation without snapshotting.
+    RefState { name: String },
+    /// Conditionally create or fast-forward a local bookmark in a trusted repository.
+    PublishRef {
+        name: String,
+        #[arg(long)] expected_operation: String,
+        #[arg(long)] expected_head: String,
+        #[arg(long)] target: String,
+        #[arg(long)] request_id: String,
+    },
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
     #[cfg(unix)]
     MountRevision { commit_id: String, mountpoint: std::path::PathBuf },
@@ -41,11 +70,16 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
     use jj_lib::{backend::TreeValue, repo::Repo as _};
     use std::io::Write;
     match cmd {
-        Command::InitSlice { packed_trees } => {
+        Command::PoolInit { directory } => {
+            pool::create(&helper.cwd().join(directory)).map_err(user_error)?;
+            Ok(())
+        }
+        Command::InitSlice { packed_trees, pool: shared_pool } => {
             let path = helper.cwd();
+            let pool=shared_pool.map(|p| pool::preflight(&path.join(p),path)).transpose().map_err(user_error)?;
             let settings = helper.settings_for_new_workspace(ui,path)?.0;
             Workspace::init_with_backend(&settings, path, WorkspaceName::DEFAULT,
-                &|_, p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
+                &|_, p| Ok(Box::new(SliceBackend::init_with_pool(p,packed_trees,pool.as_deref())?)),
                 signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
             ).await?;
             Ok(())
@@ -74,7 +108,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             git_import::verify(&mirror,&repo,workspace.repo_path()).await.map_err(user_error)?;
             Ok(())
         }
-        Command::ProjectAdd { destination, name } => {
+        Command::ProjectAdd { destination, name, writable } => {
             let source = helper.workspace_helper(ui).await?;
             if source.repo().store().backend_impl::<SliceBackend>().is_none() {
                 return Err(user_error("Source repository must use SliceFS content backend"));
@@ -89,7 +123,39 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 return Err(user_error("Empty or duplicate workspace name"));
             }
             Workspace::init_workspace_with_existing_repo(&path, source.repo_path(), source.repo(),
-                &projection::Factory, name, Some(source.workspace_name())).await?;
+                &projection::Factory { writable }, name, Some(source.workspace_name())).await?;
+            Ok(())
+        }
+        Command::ProjectWrite { path, source, replace, executable } => {
+            // Load the control workspace without taking an implicit JJ snapshot.
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let path=RepoPath::from_internal_string(&path).map_err(user_error)?;
+            let source=helper.cwd().join(source);
+            if !std::fs::metadata(&source).map_err(user_error)?.is_file() {
+                return Err(user_error("Source must be a regular file"));
+            }
+            let file=std::fs::File::open(source).map_err(user_error)?;
+            wc.stage_file(path,projection::FileEdit::Put { source:file,replace,executable }).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::ProjectRemove { path } => {
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let path=RepoPath::from_internal_string(&path).map_err(user_error)?;
+            wc.stage_file(path,projection::FileEdit::Remove).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::ProjectOverlayStatus => {
+            let workspace=helper.load_workspace()?;
+            let wc=workspace.working_copy().downcast_ref::<projection::Projected>()
+                .ok_or_else(||user_error("Not a projected workspace"))?;
+            let (baseline,overlay)=wc.overlay_roots().map_err(user_error)?;
+            let mut writer=ui.stdout_formatter();
+            serde_json::to_writer(&mut writer,&serde_json::json!({"baseline":baseline,"overlay":overlay})).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::ProjectRead { path, offset, length } => {
@@ -112,6 +178,35 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 at = at.checked_add(bytes.len() as u64).ok_or_else(|| user_error("Offset overflow"))?;
                 remaining -= bytes.len() as u64;
             }
+            Ok(())
+        }
+        Command::RetentionInventory { max_objects, max_verified_bytes } => {
+            if !helper.is_at_head_operation() {
+                return Err(user_error("Retention inventory uses every published operation head; --at-op is unsupported"));
+            }
+            let workspace = helper.load_workspace()?;
+            let inventory = retention::inventory(workspace.repo_loader(), max_objects, max_verified_bytes)
+                .await.map_err(user_error)?;
+            // No partial JSON is emitted on traversal failure.
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &inventory).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
+            Ok(())
+        }
+        Command::RefState { name } => {
+            let workspace = helper.load_workspace()?;
+            let result = ref_publication::state(workspace.repo_loader(), &name).await.map_err(user_error)?;
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &result).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
+            Ok(())
+        }
+        Command::PublishRef { name, expected_operation, expected_head, target, request_id } => {
+            let workspace = helper.load_workspace()?;
+            let result = ref_publication::publish(workspace.repo_loader(), name, expected_operation, expected_head, target, request_id).await.map_err(user_error)?;
+            let mut writer = ui.stdout_formatter();
+            serde_json::to_writer(&mut writer, &result).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::DiffRevisions { before, after, max_changes } => {
@@ -189,11 +284,36 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
         }
     }
 }
+// The pinned upstream util gc calls op_store().gc() BEFORE backend.gc().
+// A refusing SliceBackend alone cannot protect the operation log. Intercept
+// native maintenance before workspace_helper() snapshots/reconciles anything.
+async fn guard_native_maintenance(
+    ui: &mut Ui,
+    helper: &CommandHelper,
+    dispatch: jj_cli::cli_util::BoxedAsyncCliDispatch<'_>,
+) -> Result<(), CommandError> {
+    let destructive = matches!(
+        helper.matches().subcommand().and_then(|(outer, args)|
+            args.subcommand_name().map(|inner| (outer, inner))),
+        Some(("util", "gc") | ("operation" | "op", "abandon"))
+    );
+    if destructive {
+        let workspace = helper.load_workspace()?;
+        if workspace.repo_loader().store().backend_impl::<SliceBackend>().is_some() {
+            return Err(jj_cli::command_error::user_error(
+                "Native GC and operation-history pruning are disabled until retention and reader safety are qualified; use retention-inventory for a read-only audit"
+            ));
+        }
+    }
+    dispatch.call(ui, helper).await
+}
+
 fn main() -> std::process::ExitCode {
     let mut factories = StoreFactories::empty();
     factories.add_backend(SliceBackend::NAME, Box::new(|_, path| Ok(Box::new(SliceBackend::load(path)?))));
     let mut wc_factories = jj_lib::workspace::WorkingCopyFactories::new();
-    wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory));
+    wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory { writable: false }));
+    wc_factories.insert(projection::WRITABLE_NAME.to_owned(),Box::new(projection::Factory { writable:true }));
     CliRunner::init().name("slicevcs").add_store_factories(factories)
-        .add_working_copy_factories(wc_factories).add_subcommand(run_command).run().into()
+        .add_working_copy_factories(wc_factories).add_dispatch_hook(guard_native_maintenance).add_subcommand(run_command).run().into()
 }

@@ -23,6 +23,8 @@ pub(crate) struct SliceBackend {
     pub(crate) chunks: Arc<ChunkStore>,
     path: PathBuf,
     packed: Option<crate::packed_trees::PackedTrees>,
+    // Keep the lease after the chunk store, and share with detached read streams.
+    pool_guard: Option<Arc<std::fs::File>>,
 }
 impl fmt::Debug for SliceBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -32,22 +34,40 @@ impl fmt::Debug for SliceBackend {
 impl SliceBackend {
     pub(crate) const NAME: &'static str = "slicevcs-content-v1";
     pub(crate) fn init(path: &Path, packed_mode:bool) -> Result<Self, BackendInitError> {
+        Self::init_with_pool(path,packed_mode,None)
+    }
+    pub(crate) fn init_with_pool(path:&Path, packed_mode:bool, pool:Option<&Path>) -> Result<Self, BackendInitError> {
         crate::store_format::require_new(path).map_err(BackendInitError::new)?;
+        let attached=pool.map(|p| crate::pool::attach(p,path)).transpose().map_err(BackendInitError::new)?;
+        let chunk_path=attached.as_ref().map(|p| p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let meta = SimpleBackend::init(path);
-        let chunks = ChunkStore::open(&path.join("slice-chunks"), Options::default())
-            .map_err(BackendInitError::new)?;
+        let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendInitError::new)?;
         chunks.sync().map_err(BackendInitError::new)?;
         let packed=if packed_mode {Some(crate::packed_trees::PackedTrees::init(path).map_err(BackendInitError::new)?)}else{None};
-        if packed_mode {crate::store_format::publish_packed(path)} else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed })
+        if attached.is_some() {crate::store_format::publish_pooled(path,packed_mode)}
+        else if packed_mode {crate::store_format::publish_packed(path)}
+        else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
+        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed,
+            pool_guard:attached.map(|p|Arc::new(p.guard)) })
+    }
+    // Before publishing a local overlay root, flush each newly referenced
+    // legacy ancestor metadata object. Packed-tree writes already sync their
+    // data and index before returning; no changes to either store format.
+    pub(crate) fn sync_projected_tree(&self, id: &TreeId) -> io::Result<()> {
+        if self.packed.is_some() && id != self.meta.empty_tree_id() { return Ok(()); }
+        let directory=self.path.join("trees");
+        std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
+        std::fs::File::open(directory)?.sync_all()
     }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
-        let packed_mode=crate::store_format::validate(path).map_err(BackendLoadError::new)?;
-        let packed=if packed_mode{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
-        let chunk_path = path.join("slice-chunks");
+        let mode=crate::store_format::validate_mode(path).map_err(BackendLoadError::new)?;
+        let attached=if mode.pooled {Some(crate::pool::load(path).map_err(BackendLoadError::new)?)}else{None};
+        let packed=if mode.packed{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
+        let chunk_path=attached.as_ref().map(|p|p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed })
+        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed,
+            pool_guard:attached.map(|p|Arc::new(p.guard)) })
     }
 }
 
@@ -57,6 +77,7 @@ struct StreamReader {
     chunks: Arc<ChunkStore>,
     reader: content::Reader,
     offset: u64,
+    _pool_guard: Option<Arc<std::fs::File>>,
 }
 impl io::Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -88,7 +109,7 @@ impl Backend for SliceBackend {
         })?;
         let reader = content::Reader::open(&self.chunks, &ObjectKey(bytes))
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
-        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0 })))
+        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone() })))
     }
     async fn write_file(&self, _path: &RepoPath, input: &mut (dyn AsyncRead + Send + Unpin)) -> BackendResult<FileId> {
         let mut stream = content::Stream::default();
