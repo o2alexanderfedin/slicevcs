@@ -29,3 +29,15 @@ and must pass before merge. Do not include secrets, internal infrastructure logs
 Release from a release branch after validation, tag the released commit,
 then merge the release history back to develop. Never use a feature PR
 directly against main. A hotfix starts from main and must also reach develop.
+
+## Getting involved
+
+Start with the [adoption and readiness guide](docs/adoption.md) to identify what
+is already qualified, what is under development, and which validation gates
+are still open. Reproduce issues with small disposable or public fixtures and
+include the exact version and observed result. Contributors should not need
+access to any private runner or employer data. A GitFlow route check verifies
+routing only; it does not establish software correctness. Keep the original
+history independently recoverable when testing migration.
+
+For easier source builds and packaging, see [#65](https://github.com/o2alexanderfedin/slicevcs/issues/65).

@@ -18,6 +18,9 @@ storage pool.
 
 **Verified since v0.1.0 (on `develop`, not yet released):** the [full-history Git import benchmark](https://github.com/o2alexanderfedin/slicevcs/blob/develop/docs/benchmarks/full-slicefs-history.md) preserved and independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. [Integrated qualification #49](https://github.com/o2alexanderfedin/slicevcs/pull/49) also verified independent local repositories sharing a deduplicated pool, staged edits, conditional publication and historical replay. This is a trusted local test, not a remote multi-tenant guarantee.
 
+For evaluation, supported workflows, compatibility boundaries and contribution
+entry points, see the [Adoption guide](docs/adoption.md).
+
 ## Why SliceVCS?
 
 Traditional version control is optimized primarily for source trees and local
