@@ -27,7 +27,7 @@ cleanup() {
     if kill -0 "$mpid" 2>/dev/null; then kill "$mpid"; fi
     wait "$mpid" || true
 }
-trap cleanup EXIT
+trap 'status=$?; cleanup; if [ "$status" -ne 0 ]; then cat "$root/mount.log" >&2; fi; exit "$status"' EXIT
 for _ in $(seq 1 100); do
     if mountpoint -q "$root/mount"; then break; fi
     kill -0 "$mpid" || { cat "$root/mount.log"; exit 1; }
@@ -102,6 +102,21 @@ try:
     assert os.pread(fd,9,0)==b"truncated"
 finally:os.close(fd)
 assert (m/"base").read_bytes()==b"external"
+# Fresh external data exactly once per new pack generation; existing read
+# handles stay immutable even when the cached read-only inventory is refreshed.
+with open(m/"base","rb",buffering=0) as anchor:
+    assert anchor.read()==b"external"
+    (root/"external-new").write_bytes(b"external-next-unique")
+    subprocess.check_call([binary,"project-write","base",str(root/"external-new"),"--replace"])
+    assert (m/"base").read_bytes()==b"external-next-unique"
+    anchor.seek(0)
+    assert anchor.read()==b"external"
+    with open(m/"base","r+b",buffering=0) as newer:
+        assert newer.write(b"E")==1
+        os.fsync(newer.fileno())
+    assert (m/"base").read_bytes()==b"External-next-unique"
+    subprocess.check_call([binary,"project-write","base",str(root/"external"),"--replace"])
+    assert (m/"base").read_bytes()==b"external"
 PY
 cleanup
 trap - EXIT
