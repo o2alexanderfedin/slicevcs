@@ -97,6 +97,12 @@ impl SliceBackend {
         Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
             pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch)})
     }
+    /// Standalone workspaces permit external CLI staging while mounted. A
+    /// read-only refresh of their durable pack inventory must not acquire an
+    /// overlapping writer lease or bypass a pooled repository's admission.
+    pub(crate) fn standalone_chunk_path(&self) -> Option<PathBuf> {
+        (!self.readonly && self.pool_guard.is_none()).then(|| self.path.join("slice-chunks"))
+    }
     fn ensure_writable(&self)->BackendResult<()> {
         if self.readonly {Err(BackendError::Unsupported("immutable pooled view cannot write".into()))}else{Ok(())}
     }

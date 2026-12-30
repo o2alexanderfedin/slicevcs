@@ -29,7 +29,7 @@ cleanup() {
     if kill -0 "$mpid" 2>/dev/null; then kill "$mpid"; fi
     wait "$mpid" || true
 }
-trap cleanup EXIT
+trap 'status=$?; cleanup; if [ "$status" -ne 0 ]; then cat "$root/mount.log" >&2; fi; exit "$status"' EXIT
 for _ in $(seq 1 100); do
     if mountpoint -q "$root/mount"; then break; fi
     kill -0 "$mpid" || { cat "$root/mount.log"; exit 1; }
@@ -67,9 +67,21 @@ with open(m/"base","ab",buffering=0) as f:
     f.write(b"!")
     os.fsync(f.fileno())
 assert (m/"base").read_bytes()==b"abXY!"
-with open(m/"base","wb",buffering=0) as f:
-    f.write(b"truncated")
-    os.fsync(f.fileno())
+# A fresh O_TRUNC writer must see the newly truncated root, not inherit
+# a stale pre-truncate generation. Other open handles must remain pinned.
+before_trunc=os.open(m/"base",os.O_RDONLY)
+stale_trunc=os.open(m/"base",os.O_RDWR)
+try:
+    with open(m/"base","wb",buffering=0) as f:
+        assert os.fstat(f.fileno()).st_size==0
+        assert os.pread(before_trunc,5,0)==b"abXY!"
+        fail(lambda:os.pwrite(stale_trunc,b"BAD",0),{errno.ESTALE})
+        f.write(b"truncated")
+        os.fsync(f.fileno())
+    assert os.pread(before_trunc,5,0)==b"abXY!"
+finally:
+    os.close(stale_trunc)
+    os.close(before_trunc)
 assert (m/"base").read_bytes()==b"truncated"
 fd=os.open(m/"created",os.O_CREAT|os.O_EXCL|os.O_RDWR,0o644)
 try:
@@ -94,6 +106,21 @@ try:
     assert os.pread(fd,9,0)==b"truncated"
 finally:os.close(fd)
 assert (m/"base").read_bytes()==b"external"
+# Fresh external data exactly once per new pack generation; existing read
+# handles stay immutable even when the cached read-only inventory is refreshed.
+with open(m/"base","rb",buffering=0) as anchor:
+    assert anchor.read()==b"external"
+    (root/"external-new").write_bytes(b"external-next-unique")
+    subprocess.check_call([binary,"project-write","base",str(root/"external-new"),"--replace"])
+    assert (m/"base").read_bytes()==b"external-next-unique"
+    anchor.seek(0)
+    assert anchor.read()==b"external"
+    with open(m/"base","r+b",buffering=0) as newer:
+        assert newer.write(b"E")==1
+        os.fsync(newer.fileno())
+    assert (m/"base").read_bytes()==b"External-next-unique"
+    subprocess.check_call([binary,"project-write","base",str(root/"external"),"--replace"])
+    assert (m/"base").read_bytes()==b"external"
 PY
 cleanup
 trap - EXIT

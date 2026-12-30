@@ -14,6 +14,13 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
+**Try it:** [v0.1.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.1.0) provides the initial read-only Linux FUSE prototype. Use disposable test data only.
+
+**Verified since v0.1.0 (on `develop`, not yet released):** the [full-history Git import benchmark](https://github.com/o2alexanderfedin/slicevcs/blob/develop/docs/benchmarks/full-slicefs-history.md) preserved and independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. [Integrated qualification #49](https://github.com/o2alexanderfedin/slicevcs/pull/49) also verified independent local repositories sharing a deduplicated pool, staged edits, conditional publication and historical replay. This is a trusted local test, not a remote multi-tenant guarantee.
+
+For evaluation, supported workflows, compatibility boundaries and contribution
+entry points, see the [Adoption guide](docs/adoption.md).
+
 ## Why SliceVCS?
 
 Traditional version control is optimized primarily for source trees and local
@@ -54,8 +61,9 @@ identical chunks can be shared across repositories as well as across revisions.
 The goal is shared physical storage without forcing independent projects into
 one monorepo or combining their histories. Repository identity, authorization,
 retention and publication boundaries must remain separate even when content is
-physically deduplicated. Native cross-repository pool integration and access
-isolation are planned, not qualified features of the initial release.
+physically deduplicated. Native cross-repository pooling has passed trusted local qualification on
+`develop`; these tests serialize backend lifetimes. Production multi-tenant
+access isolation and concurrent writable mounts are not yet qualified.
 
 Potential applications include:
 
@@ -71,15 +79,26 @@ These are target use cases, not performance claims or completed features.
 
 ## Architecture
 
+### Why Jujutsu?
+
+Google uses Jujutsu internally. The [upstream roadmap](https://www.jj-vcs.dev/v0.37.0/roadmap/#open-source-cloud-based-repos-server-and-daemon-process) describes Google's database-backed Jujutsu server and a local caching daemon. Google's [Jujutsu Dojo VS Code extension](https://github.com/jj-vcs/jj-dojo) also reports adoption by thousands of engineers inside Google. This is a concrete precedent for separating VCS semantics from physical storage.
+
+SliceVCS applies that principle independently: Jujutsu provides the version-control engine, while SliceFS provides deduplicated content storage and filesystem projections. SliceVCS is not a Google product or an endorsed Google integration.
+
+SliceFS already supports S3-backed storage; decentralized storage is planned
+at the SliceFS layer. SliceVCS is responsible for authenticated version-root
+publication and synchronization, not a replacement for either storage backend.
+End-to-end remote SliceVCS qualification remains pending.
+
 | Layer | Responsibility |
 | --- | --- |
 | VCS semantics | Jujutsu commit graph, changes, operation history and CLI |
 | Content store | SliceFS content-defined chunking, immutable IDs and deduplication |
-| Repository roots | Planned independent histories and authorization boundaries sharing a physical content pool |
-| Working copy | Native projected view with an explicit revision root; writable overlay planned |
+| Repository roots | Independent histories and shared content pool qualified locally on `develop`; production authorization boundaries planned |
+| Working copy | Native read-only projection and staged CLI edits qualified on `develop`; writable FUSE qualification pending |
 | Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
 | Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
-| Interoperability | Planned Git import/export and transport; stock Git is not yet a drop-in client |
+| Interoperability | Full-history Git import qualified on `develop`; export and transport planned; stock Git is not yet a drop-in client |
 
 The native projection does not synthesize a Git object database. Jujutsu
 supplies VCS behavior through its existing Rust extension points rather than
@@ -95,9 +114,15 @@ native SliceVCS repository today.
 - **Product foundation:** native repository format, fail-closed format
   validation, a dedicated CLI binary and read-only Linux FUSE projection;
   real Linux FUSE read-only qualification passed. No production durability claim.
-- **Next:** writable overlays, durable journals, change-set snapshots,
-  conflict handling and native metadata/operation retention; full-history Git import.
-- **Later:** multi-root repository pooling, distributed synchronization, ACLs, interoperability and
+- **Qualified on `develop` (unreleased):** full-history Git import and
+  verification, fixed historical FUSE mounts, shared local multi-root pools,
+  CLI staging, conditional ref publication, metadata diff, history-retention
+  inventory and offline workspace replay ([qualification #49](https://github.com/o2alexanderfedin/slicevcs/pull/49)).
+- **Implemented, qualification pending:** writable FUSE callbacks, concurrent
+  immutable pooled views, durable signed proposals ([#55](https://github.com/o2alexanderfedin/slicevcs/pull/55)); atomic editor saves and conditional pooled
+  staging publication ([#61](https://github.com/o2alexanderfedin/slicevcs/pull/61)).
+- **Later:** concurrent writable pooled mounts, authenticated remote synchronization,
+  production ACL enforcement, safe history-aware GC, Git export/transport and
   representative scale/real-workload benchmarks.
 
 The repository tracks the implementation in
@@ -152,8 +177,9 @@ mkdir "$WORK/mount"
 # fusermount3 -u "$WORK/mount"
 ```
 
-The projected mount is read-only. There is no supported migration,
-production remote server, encryption or GC guarantee. Data retention
+The projected mount in the tagged release is read-only. The verified Git
+importer is on `develop`, not included in v0.1.0. There is no production
+remote server, encryption or GC guarantee. Data retention
 and garbage collection are distinct from cache eviction; GC is deliberately
 disabled for the initial SliceVCS repository format until history reachability
 and recovery have been qualified.

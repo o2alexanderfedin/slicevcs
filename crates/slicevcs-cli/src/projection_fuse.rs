@@ -75,7 +75,7 @@ impl Fs {
             TreeValue::Tree(_) => (0, if self.writable {0o755} else {0o555}, 2, FileType::Directory),
             TreeValue::GitSubmodule(_) => (0,0o555,2,FileType::Directory),
             TreeValue::File { id, executable, .. } =>
-                (self.view.reader(&id)?.len(), match (self.writable,executable) {(true,true)=>0o755,(true,false)=>0o644,(false,true)=>0o555,(false,false)=>0o444}, 1, FileType::RegularFile),
+                (self.view.file_len(&id)?, match (self.writable,executable) {(true,true)=>0o755,(true,false)=>0o644,(false,true)=>0o555,(false,false)=>0o444}, 1, FileType::RegularFile),
             TreeValue::Symlink(id) => (futures::executor::block_on(self.view.store.read_symlink(&node.path, &id))
                 .map_err(io::Error::other)?.len() as u64, 0o777, 1, FileType::Symlink),
         };
@@ -138,7 +138,7 @@ impl Fs {
     fn edit_regular(&self,node: &Node,truncate: Option<u64>,patch: Option<(u64,&[u8])>,append: bool,operation:&str) -> io::Result<Node> {
         self.fresh(node,Some(operation))?;
         let TreeValue::File { id, .. }=self.value(node)? else {return Err(invalid("not a regular file"));};
-        let old_len=self.view.reader(&id)?.len();
+        let old_len=self.view.file_len(&id)?;
         let preserve=truncate.unwrap_or(old_len).min(old_len);
         let offset=patch.map(|(off,_)|if append {old_len}else{off});
         let end=match (patch,offset) { (Some((_,data)),Some(at))=>at.checked_add(data.len() as u64).ok_or_else(||invalid("offset overflow"))?, _=>0 };
@@ -181,6 +181,19 @@ impl Fs {
     }
 }
 impl Filesystem for Fs {
+    fn init(&mut self, _: &Request, config: &mut fuser::KernelConfig) -> io::Result<()> {
+        // Without ATOMIC_O_TRUNC the kernel can split open(O_TRUNC) into
+        // OPEN and a separate handle-less SETATTR. The latter would advance
+        // the root but leave the new writer pinned to the pre-truncate root.
+        // Require atomic truncate on writable mounts rather than rebinding
+        // unrelated/stale handles or silently accepting the split operation.
+        if self.writable {
+            config.add_capabilities(fuser::InitFlags::FUSE_ATOMIC_O_TRUNC)
+                .map_err(|_| io::Error::new(io::ErrorKind::Unsupported,
+                    "writable projection requires FUSE_ATOMIC_O_TRUNC"))?;
+        }
+        Ok(())
+    }
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let result = (|| { let node = self.child(&self.node(parent)?, name)?;
             let ino = self.inode(&node); self.attr(&node, ino) })();
@@ -200,6 +213,10 @@ impl Filesystem for Fs {
                 Ok(_) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
             }
             return;
+        }
+        // Do not silently ignore a truncating read-only descriptor.
+        if flags.acc_mode()==OpenAccMode::O_RDONLY && flags.0 & libc::O_TRUNC != 0 {
+            reply.error(Errno::ENOTSUP); return;
         }
         let _serial=self.mutations.lock().unwrap();
         let result=(|| {

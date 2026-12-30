@@ -84,7 +84,7 @@ enum Command {
     OverlayDelete { directory:std::path::PathBuf, path:String },
     /// Read effective regular-file bytes from staging or the immutable base.
     #[cfg(unix)]
-    OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64 },
+    OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64> },
 }
 
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
