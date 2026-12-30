@@ -28,6 +28,8 @@ enum Command {
     ImportGit { source: std::path::PathBuf, destination: std::path::PathBuf, #[arg(long)] packed_trees: bool },
     /// Compare imported native history and exact bytes with its complete Git mirror.
     VerifyGitImport { source: std::path::PathBuf },
+    /// Reconstruct a frozen imported SHA-1 mirror into a new bare Git repository.
+    ExportGit { destination: std::path::PathBuf },
     /// Add a projected workspace; writable staging requires explicit opt-in.
     ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
     /// Stage an entire regular file from a local source into a writable projection.
@@ -106,6 +108,22 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 return Err(user_error("Not a native SliceVCS repository"));
             }
             git_import::verify(&mirror,&repo,workspace.repo_path()).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::ExportGit { destination } => {
+            // Do not snapshot working-copy files or merge divergent operations.
+            let workspace=helper.load_workspace()?;
+            let loader=workspace.repo_loader();
+            let heads=loader.op_heads_store().get_op_heads().await.map_err(user_error)?;
+            let [head]=heads.as_slice() else {
+                return Err(user_error("Repository has multiple or missing operation heads; resolve explicitly before export"));
+            };
+            let op=loader.load_operation(head).await.map_err(user_error)?;
+            let repo=workspace.load_at(&op).await.map_err(user_error)?;
+            if repo.store().backend_impl::<SliceBackend>().is_none(){
+                return Err(user_error("Not a native SliceVCS repository"));
+            }
+            git_import::export(&repo,workspace.repo_path(),&helper.cwd().join(destination)).await.map_err(user_error)?;
             Ok(())
         }
         Command::ProjectAdd { destination, name, writable } => {

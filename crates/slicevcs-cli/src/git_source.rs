@@ -4,6 +4,18 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+/// Ignore inherited Git repository/object/config redirection. Commands act
+/// solely on the explicit local repository; no lazy network fetch.
+pub(crate) fn isolated_git() -> Command {
+    let mut c = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") { c.env_remove(name); }
+    }
+    c.env("GIT_NO_LAZY_FETCH","1").env("GIT_CONFIG_NOSYSTEM","1")
+        .env("GIT_CONFIG_GLOBAL","/dev/null");
+    c
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
@@ -63,11 +75,9 @@ impl Mirror {
         this.text(&["fsck","--full","--no-dangling"])?;
         Ok(this)
     }
-    fn command(&self) -> Command {
-        let mut c = Command::new("git");
-        c.arg("--no-replace-objects").arg("--git-dir").arg(&self.path)
-          .env("GIT_NO_LAZY_FETCH","1").env("GIT_CONFIG_NOSYSTEM","1")
-          .env("GIT_CONFIG_GLOBAL","/dev/null");
+    pub(crate) fn command(&self) -> Command {
+        let mut c = isolated_git();
+        c.arg("--no-replace-objects").arg("--git-dir").arg(&self.path);
         c
     }
     fn text(&self, args: &[&str]) -> io::Result<String> {
