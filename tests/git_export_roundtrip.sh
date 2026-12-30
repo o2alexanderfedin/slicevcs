@@ -47,8 +47,19 @@ cd "$root"
 # frozen import's original metadata stream, not original Git storage.
 mv "$root/source" "$root/original"
 test ! -e "$root/source"
-(cd "$root/native"; "$BIN" export-git "$root/export") | tee "$root/export.log"
+if (cd "$root/native"; "$BIN" export-git "$root/no-opt-in");then echo 'implicit full-history export';exit 1;fi
+test ! -e "$root/no-opt-in"
+# Explicitly excluded uncommitted files must not be silently snapshotted.
+printf 'unpublished data' > "$root/native/dirty.txt"
+heads="$root/native/.jj/repo/op_heads/heads"
+find "$heads" -maxdepth 1 -type f -printf '%f\n' | sort > "$root/heads-before"
+(cd "$root/native"; "$BIN" export-git --imported-history-only "$root/export") | tee "$root/export.log"
 grep -q '^EXPORT_COMPLETE:' "$root/export.log"
+grep -q 'uncommitted_worktree=excluded_uninspected' "$root/export.log"
+find "$heads" -maxdepth 1 -type f -printf '%f\n' | sort > "$root/heads-after"
+cmp "$root/heads-before" "$root/heads-after"
+test "$(cat "$root/native/dirty.txt")" = 'unpublished data'
+rm "$root/native/dirty.txt"
 test ! -e "$root/export/EXPORT_INCOMPLETE"
 git --git-dir="$root/export" fsck --full --no-dangling
 fmt='%(refname)%09%(objectname)%09%(objecttype)%09%(symref)'
@@ -64,6 +75,7 @@ for feature in refs parents head symhead;do cmp "$root/original.$feature" "$root
 git clone -q "$root/export" "$root/client"
 git -C "$root/client" checkout -q main
 cmp "$root/work/data.bin" "$root/client/data.bin"
+test ! -e "$root/client/dirty.txt"
 test -x "$root/client/program"
 test "$("$root/client/program")" = ok
 test -L "$root/client/alias"
@@ -73,7 +85,7 @@ test "$(git -C "$root/client" ls-tree HEAD external)" = "$(git -C "$root/work" l
 # Never overwrite an existing directory, even if empty or not a Git repo.
 mkdir "$root/occupied"
 printf untouched > "$root/occupied/sentinel"
-if (cd "$root/native"; "$BIN" export-git "$root/occupied");then echo 'overwrote destination';exit 1;fi
+if (cd "$root/native"; "$BIN" export-git --imported-history-only "$root/occupied");then echo 'overwrote destination';exit 1;fi
 test "$(cat "$root/occupied/sentinel")" = untouched
 test "$(find "$root/occupied" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1
 # Corruption of raw original metadata must never produce a complete export.
@@ -85,12 +97,22 @@ with open(sys.argv[1], "r+b") as f:
     a=f.read(1);assert a
     f.seek(0);f.write(bytes([a[0]^1]))
 PY
-if (cd "$root/native"; "$BIN" export-git "$root/bad");then echo 'corrupt metadata exported';exit 1;fi
+if (cd "$root/native"; "$BIN" export-git --imported-history-only "$root/bad");then echo 'corrupt metadata exported';exit 1;fi
 test -f "$root/bad/EXPORT_INCOMPLETE"
 cp "$root/raw-backup" "$raw"
+# A native-only bookmark (even at an imported commit) cannot disappear
+# silently, and a native-only anonymous published head is also refused.
+(cd "$root/native"; "$BIN" bookmark create native-only -r main)
+if (cd "$root/native"; "$BIN" export-git --imported-history-only "$root/extra-ref");then echo 'native bookmark silently ignored';exit 1;fi
+test ! -e "$root/extra-ref"
+(cd "$root/native"; "$BIN" bookmark delete native-only)
 # A changed mapped native ref is not a frozen mirror; fail before creating
 # any destination rather than exporting an apparently up-to-date Git view.
+NATIVE_MAIN=$(cd "$root/native"; "$BIN" log --ignore-working-copy -r main --no-graph -T commit_id)
 (cd "$root/native"; "$BIN" bookmark delete main)
-if (cd "$root/native"; "$BIN" export-git "$root/changed");then echo 'changed ref exported';exit 1;fi
+if (cd "$root/native"; "$BIN" export-git --imported-history-only "$root/changed");then echo 'changed ref exported';exit 1;fi
 test ! -e "$root/changed"
+(cd "$root/native"; "$BIN" bookmark create main -r "$NATIVE_MAIN"; "$BIN" new main)
+if (cd "$root/native"; "$BIN" export-git --imported-history-only "$root/anonymous");then echo 'native anonymous head silently ignored';exit 1;fi
+test ! -e "$root/anonymous"
 echo GIT_EXPORT_ROUNDTRIP_PASS

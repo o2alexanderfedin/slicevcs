@@ -1,11 +1,20 @@
 # Frozen-history Git round-trip (SHA-1)
 
-`slicevcs export-git NEW_BARE_DIRECTORY` reconstructs a **completed imported
+`slicevcs export-git --imported-history-only NEW_BARE_DIRECTORY` reconstructs a **completed imported
 Git history**, not arbitrary new native history. It opens a single latest
 operation without snapshotting the working copy or reconciling divergent
 heads. The current mapped native refs must still match the manifest
-from import. New native-only changes are not translated to Git and must not
-be inferred from this command. There is no Git transport server, push/pull,
+from import, and any additional local bookmarks or tags are refused. New
+imports retain the initial native infrastructure-head IDs, allowing export
+to reject additional current published native heads without mistaking the
+original empty workspace for user history. Older schema-1 imports lacking
+that baseline explicitly report all unclassified non-imported heads; the
+required flag acknowledges frozen imported scope only, not all native
+history. Current native remote refs, workspaces and uncommitted worktree
+contents are excluded; the command does not inspect or snapshot them and
+always reports this limitation in `EXPORT_SCOPE` before creating output.
+New native-only changes are not translated to Git and must not be inferred
+from this command. There is no Git transport server, push/pull,
 remote-helper, Git indexing plugin, IDE endpoint or projected `.git`.
 
 Each blob is read by its native SliceFS file ID and streamed in 64 KiB
@@ -45,4 +54,6 @@ repeat for `PACKED_TREES=1`. Each must report
 gitlink, annotated/nested/blob/tree tags, nonstandard/symbolic refs,
 symbolic and detached HEAD, external mirror verification, normal Git
 clone/checkout, refusing an existing destination, rejecting corrupted
-metadata, and refusing changed mapped refs.
+metadata, explicitly excluding dirty worktree bytes without a snapshot,
+rejecting the command without imported-only opt-in, and refusing extra local
+bookmarks, changed mapped refs and new anonymous published native heads.

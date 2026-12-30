@@ -29,7 +29,7 @@ enum Command {
     /// Compare imported native history and exact bytes with its complete Git mirror.
     VerifyGitImport { source: std::path::PathBuf },
     /// Reconstruct a frozen imported SHA-1 mirror into a new bare Git repository.
-    ExportGit { destination: std::path::PathBuf },
+    ExportGit { destination: std::path::PathBuf, #[arg(long)] imported_history_only: bool },
     /// Add a projected workspace; writable staging requires explicit opt-in.
     ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
     /// Stage an entire regular file from a local source into a writable projection.
@@ -110,7 +110,8 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             git_import::verify(&mirror,&repo,workspace.repo_path()).await.map_err(user_error)?;
             Ok(())
         }
-        Command::ExportGit { destination } => {
+        Command::ExportGit { destination, imported_history_only } => {
+            if !imported_history_only { return Err(user_error("Export is limited to frozen imported history; pass --imported-history-only to explicitly exclude native worktree and native-only history")); }
             // Do not snapshot working-copy files or merge divergent operations.
             let workspace=helper.load_workspace()?;
             let loader=workspace.repo_loader();

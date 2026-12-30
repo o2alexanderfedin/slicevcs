@@ -26,6 +26,10 @@ struct RefRecord {
 struct Manifest {
     schema: u32, head: String, head_symbolic: Option<String>, objects: BTreeMap<String,ObjectRecord>,
     refs: Vec<RefRecord>, parent_first: Vec<String>,
+    // Optional additive baseline for schema-1 imports created by this version.
+    // Old manifests cannot distinguish the pre-import infrastructure head.
+    #[serde(default)]
+    initial_native_heads: Option<Vec<String>>,
 }
 fn record<'a>(objects:&'a BTreeMap<String,ObjectRecord>,id:&Oid)->Result<&'a ObjectRecord>{
     objects.get(id.as_str()).ok_or_else(||invalid(format!("missing object {}",id.as_str())).into())
@@ -219,7 +223,13 @@ pub(crate) async fn import(mirror:&Mirror,repo:Arc<ReadonlyRepo>,repo_path:&Path
     if refs!=mirror.refs()? || head!=mirror.head()? || head_symbolic!=mirror.head_symbolic()? || ids!=mirror.reachable_objects(&refs)?{
         return Err(invalid("source refs or object set changed during import").into())
     }
-    let manifest=Manifest{schema:1,head:head.as_str().into(),head_symbolic,objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect()};
+    // Record only the initial native infrastructure commits, before adding
+    // imported history to the published view. Needed to distinguish later
+    // anonymous native heads from the original empty workspace.
+    let initial_native_heads=repo.view().heads().iter().chain(repo.view().wc_commit_ids().values())
+        .map(|id|id.hex()).collect::<BTreeSet<_>>().into_iter().collect();
+    let manifest=Manifest{schema:1,head:head.as_str().into(),head_symbolic,objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect(),
+        initial_native_heads:Some(initial_native_heads)};
     let mut f=File::create(path.join("manifest.json"))?;
     serde_json::to_writer(&mut f,&manifest)?;f.write_all(b"\n")?;f.sync_all()?;
     File::open(&path)?.sync_all()?;
@@ -406,6 +416,48 @@ fn validate_export_refs(path:&Path,manifest:&Manifest)->Result<()> {
     Ok(())
 }
 
+// Extra local native refs must never be silently truncated. New import
+// manifests record the initial native infrastructure commits, allowing a
+// strict check of currently visible anonymous native heads as well. Old
+// schema-1 imports lack this baseline; the required imported-only opt-in
+// and explicit reporting are retained for them, never an all-history claim.
+fn check_export_scope(repo:&Arc<ReadonlyRepo>,manifest:&Manifest)->Result<()> {
+    verify_native_refs(repo,manifest)?;
+    let expected_bookmarks:BTreeSet<_>=manifest.refs.iter().filter(|r|r.native_kind.as_deref()==Some("bookmark"))
+        .filter_map(|r|r.native_name.as_deref()).collect();
+    let expected_tags:BTreeSet<_>=manifest.refs.iter().filter(|r|r.native_kind.as_deref()==Some("tag"))
+        .filter_map(|r|r.native_name.as_deref()).collect();
+    let extra_bookmarks:Vec<_>=repo.view().local_bookmarks().filter(|(name,_)|!expected_bookmarks.contains(name.as_str()))
+        .map(|(name,_)|name.as_str()).collect();
+    let extra_tags:Vec<_>=repo.view().local_tags().filter(|(name,_)|!expected_tags.contains(name.as_str()))
+        .map(|(name,_)|name.as_str()).collect();
+    if !extra_bookmarks.is_empty() || !extra_tags.is_empty(){
+        return Err(invalid(format!("Native-only local refs cannot be exported: bookmarks={extra_bookmarks:?} tags={extra_tags:?}")).into());
+    }
+    let imported:BTreeSet<_>=manifest.objects.values().filter(|r|r.kind=="commit")
+        .map(commit_id).collect::<Result<Vec<_>>>()?.into_iter().map(|id|id.hex()).collect();
+    let mut nonimported:BTreeSet<_>=repo.view().heads().iter().map(|id|id.hex())
+        .filter(|id|!imported.contains(id)).collect();
+    let native_head_count=nonimported.len();
+    let baseline_recorded=manifest.initial_native_heads.is_some();
+    if let Some(initial)=&manifest.initial_native_heads{
+        for id in initial{
+            let value=CommitId::try_from_hex(id).filter(|value|value.hex()==*id && value.as_bytes().len()==repo.store().commit_id_length())
+                .ok_or_else(||invalid("invalid initial native head ID in import manifest"))?;
+            nonimported.remove(&value.hex());
+        }
+        if !nonimported.is_empty(){
+            let preview:Vec<_>=nonimported.iter().take(32).collect();
+            return Err(invalid(format!("Native-only published heads cannot be exported: count={} IDs={preview:?}",nonimported.len())).into());
+        }
+    }
+    let preview:Vec<_>=nonimported.iter().take(32).collect();
+    println!("EXPORT_SCOPE: imported_history_only=true imported_commits={} recorded_git_refs={} native_nonimported_heads={} initial_baseline_recorded={} unclassified_native_heads={} unclassified_ids={preview:?} native_workspaces={} native_remote_bookmarks={} native_remote_tags={} uncommitted_worktree=excluded_uninspected",
+        imported.len(),manifest.refs.len(),native_head_count,baseline_recorded,nonimported.len(),repo.view().wc_commit_ids().len(),
+        repo.view().all_remote_bookmarks().count(),repo.view().all_remote_tags().count());
+    Ok(())
+}
+
 /// Reconstruct the exact object IDs and recorded ref topology of a completed
 /// imported SHA-1 mirror. The current native ref mappings must still match
 /// that frozen import; arbitrary native commits have no original Git ID.
@@ -420,7 +472,7 @@ pub(crate) async fn export(repo:&Arc<ReadonlyRepo>,repo_path:&Path,destination:&
     }
     let manifest:Manifest=serde_json::from_reader(File::open(path.join("manifest.json"))?)?;
     if manifest.schema!=1{return Err(invalid("unknown import manifest version").into());}
-    verify_native_refs(repo,&manifest)?;
+    check_export_scope(repo,&manifest)?;
     // Validate the bounded original metadata stream before creating output.
     let mut raw=File::open(path.join("metadata.bin"))?;
     let metadata_len=raw.metadata()?.len();
