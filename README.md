@@ -71,6 +71,12 @@ These are target use cases, not performance claims or completed features.
 
 ## Architecture
 
+### Why Jujutsu?
+
+Google uses Jujutsu internally. The [upstream roadmap](https://www.jj-vcs.dev/v0.37.0/roadmap/#open-source-cloud-based-repos-server-and-daemon-process) describes Google's database-backed Jujutsu server and a local caching daemon. Google's [Jujutsu Dojo VS Code extension](https://github.com/jj-vcs/jj-dojo) also reports adoption by thousands of engineers inside Google. This is a concrete precedent for separating VCS semantics from physical storage.
+
+SliceVCS applies that principle independently: Jujutsu provides the version-control engine, while SliceFS provides deduplicated content storage and filesystem projections. SliceVCS is not a Google product or an endorsed Google integration.
+
 | Layer | Responsibility |
 | --- | --- |
 | VCS semantics | Jujutsu commit graph, changes, operation history and CLI |
