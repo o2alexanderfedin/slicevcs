@@ -1,7 +1,7 @@
 //! Projected working-copy foundation. Jujutsu owns history; SliceFS owns
 //! file manifests/chunks. Writable mode stages whole-file edits as immutable
 //! overlay roots; FUSE itself remains read-only.
-use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::Arc};
+use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use async_trait::async_trait;
 use jj_core::object_id::ObjectId;
 use jj_lib::{
@@ -214,7 +214,7 @@ impl Projected {
     }
 
     pub fn projection(&self) -> Projection {
-        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace { state: self.state_path.clone(), control: self.workspace_path.clone() } }
+        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace { state: self.state_path.clone(), control: self.workspace_path.clone() }, refreshed: Arc::default() }
     }
 }
 
@@ -326,7 +326,14 @@ impl LockedWorkingCopy for Locked {
 #[derive(Clone)]
 enum ProjectionRoot { Workspace { state: PathBuf, control: PathBuf }, Fixed(TreeId) }
 #[derive(Clone)]
-pub struct Projection { pub store: Arc<Store>, root: ProjectionRoot }
+pub struct Projection {
+    pub store: Arc<Store>,
+    root: ProjectionRoot,
+    refreshed: Arc<Mutex<Option<RefreshedChunks>>>,
+}
+// A separately opened read-only inventory must keep its private scratch alive.
+// GC remains disabled; immutable objects from an earlier root remain readable.
+struct RefreshedChunks { chunks: chunk_store::ChunkStore, _scratch: tempfile::TempDir }
 impl Projection {
     /// A fixed immutable tree does not publish a working-copy operation.
     /// GC remains disabled in the current store format.
@@ -338,7 +345,7 @@ impl Projection {
         if id.as_bytes().len() != store.backend().empty_tree_id().as_bytes().len() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong root tree id length"));
         }
-        Ok(Self { store, root: ProjectionRoot::Fixed(id) })
+        Ok(Self { store, root: ProjectionRoot::Fixed(id), refreshed: Arc::default() })
     }
     #[cfg(unix)]
     pub fn require_writable(&self) -> io::Result<()> {
@@ -389,13 +396,56 @@ impl Projection {
         let key: [u8; 33] = id.as_bytes().try_into().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SliceFS file id"))?;
         content::Reader::open(self.chunks()?, &ObjectKey(key))
     }
+    // The writer front indexes durable packs when it opens. An external CLI
+    // stage can publish a new immutable file while that front is still mounted.
+    // On a typed missing-object error only, retry through a fresh read-only
+    // inventory (never suppress corruption/I/O errors or change the root).
+    // Reuse the last refreshed inventory, rebuilding only on a further miss.
+    fn with_read_front<T>(&self, mut read: impl FnMut(&chunk_store::ChunkStore) -> io::Result<T>) -> io::Result<T> {
+        fn missing(e: &io::Error) -> bool {
+            matches!(e.get_ref().and_then(|err| err.downcast_ref::<chunk_store::Error>()),
+                Some(chunk_store::Error::Missing(_)))
+        }
+        let original = match read(self.chunks()?) {
+            Ok(value) => return Ok(value),
+            Err(e) if missing(&e) => e,
+            Err(e) => return Err(e),
+        };
+        let ProjectionRoot::Workspace {state, ..} = &self.root else {return Err(original);};
+        if read_state(state)?.version != 2 {return Err(original);}
+        let Some(path) = self.store.backend_impl::<SliceBackend>()
+            .and_then(SliceBackend::standalone_chunk_path) else {return Err(original);};
+        let mut cached = self.refreshed.lock().map_err(|_|io::Error::other("read-front cache poisoned"))?;
+        if let Some(front) = cached.as_ref() {
+            match read(&front.chunks) {
+                Ok(value) => return Ok(value),
+                Err(e) if missing(&e) => {},
+                Err(e) => return Err(e),
+            }
+        }
+        let scratch = tempfile::tempdir()?;
+        let chunks = chunk_store::ChunkStore::read_only_dir(&path, chunk_store::Options {
+            scratch: Some(scratch.path().to_owned()), ..Default::default()
+        }).map_err(io::Error::other)?;
+        let result = read(&chunks)?;
+        *cached = Some(RefreshedChunks {chunks, _scratch: scratch});
+        Ok(result)
+    }
+
+    pub fn file_len(&self, id: &FileId) -> io::Result<u64> {
+        let key: [u8; 33] = id.as_bytes().try_into().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SliceFS file id"))?;
+        self.with_read_front(|chunks| content::Reader::open(chunks, &ObjectKey(key)).map(|reader|reader.len()))
+    }
     pub fn range(&self, id: &FileId, offset: u64, count: usize) -> io::Result<Vec<u8>> {
-        let mut reader = self.reader(id)?;
-        let n = (count.min(1024 * 1024) as u64).min(reader.len().saturating_sub(offset)) as usize;
-        if n == 0 { return Ok(Vec::new()); }
-        let data = reader.read(self.chunks()?, offset, n)?;
-        if data.len() != n { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short projected read")); }
-        Ok(data)
+        let key: [u8; 33] = id.as_bytes().try_into().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid SliceFS file id"))?;
+        self.with_read_front(|chunks| {
+            let mut reader = content::Reader::open(chunks, &ObjectKey(key))?;
+            let n = (count.min(1024 * 1024) as u64).min(reader.len().saturating_sub(offset)) as usize;
+            if n == 0 { return Ok(Vec::new()); }
+            let data = reader.read(chunks, offset, n)?;
+            if data.len() != n { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short projected read")); }
+            Ok(data)
+        })
     }
 }
 
