@@ -7,8 +7,8 @@ of a published binary.
 
 ## Choose the right entry point
 
-- **Try the current release:** [v0.1.0](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.1.0).
-  Linux x86-64, read-only FUSE; follow the disposable repository example in
+- **Try the current release:** [v0.2.0](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0).
+  Linux x86-64; default read-only FUSE and opt-in bounded writable FUSE. Follow the disposable repository example in
   [README](https://github.com/o2alexanderfedin/slicevcs#example-disposable-test-repository-only).
 - **Evaluate the architecture:** see [the architecture](architecture.md) and
   the [frozen full-history benchmark](https://github.com/o2alexanderfedin/slicevcs/blob/develop/docs/benchmarks/full-slicefs-history.md).
@@ -17,18 +17,19 @@ of a published binary.
   dependencies and [contribution guide](../CONTRIBUTING.md). Start with a
   reproducible issue or a small test fixture, not private production data.
 
-## Readiness matrix (2026-12-29)
+## Readiness matrix (2026-12-30)
 
 | Capability | Status | Evidence / remaining gate |
 | --- | --- | --- |
-| Native local history, historical read-only Linux FUSE | Tagged v0.1.0, pre-alpha | [Release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.1.0) |
-| Import from a frozen complete SHA-1 Git mirror | Qualified on develop, unreleased | [#34](https://github.com/o2alexanderfedin/slicevcs/pull/34), [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), 5,508 commits, 677 refs, 45,598 objects |
-| Independent local repositories sharing one pool; CLI staging and conditional local ref publication | Qualified on develop, unreleased | [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49); trusted local store, serialized backend lifetimes |
-| Writable FUSE, concurrent immutable pool views, durable signed proposals | Draft, runtime qualification pending | [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55) |
-| Editor-style atomic saves and conditional pooled stage publication | Draft, runtime qualification pending | [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61) |
-| Git export, Git-speaking tools, IDE/CI integration | In progress / planned | [#13](https://github.com/o2alexanderfedin/slicevcs/issues/13), [#12](https://github.com/o2alexanderfedin/slicevcs/issues/12); no blanket compatibility |
+| Native local history, historical read-only Linux FUSE | Qualified v0.2.0, pre-alpha | [Release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0) |
+| Import from a frozen complete SHA-1 Git mirror | Qualified v0.2.0 | [#34](https://github.com/o2alexanderfedin/slicevcs/pull/34), [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), 5,508 commits, 677 refs, 45,598 objects |
+| Independent local repositories sharing one pool; CLI staging and conditional local ref publication | Qualified v0.2.0 | [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49); trusted local store; exclusive publication admission |
+| Writable FUSE, concurrent immutable pool views, durable signed proposals | Qualified v0.2.0 experimental subset | [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55) |
+| Editor-style atomic saves and conditional pooled stage publication | Qualified v0.2.0 experimental subset | [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61) |
+| Imported-history-only Git export | Qualified v0.2.0 (fresh real bare repository, exact IDs and refs) | [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) |
+| Native-to-Git export, transport, Git-speaking tools, IDE/CI integration | Planned | [#13](https://github.com/o2alexanderfedin/slicevcs/issues/13), [#12](https://github.com/o2alexanderfedin/slicevcs/issues/12); no blanket compatibility |
 | Concurrent independent writable FUSE workspaces, remote synchronization, content and history authorization, safe destructive GC | Not production-qualified | [#35](https://github.com/o2alexanderfedin/slicevcs/issues/35), [#9](https://github.com/o2alexanderfedin/slicevcs/issues/9), [#5](https://github.com/o2alexanderfedin/slicevcs/issues/5), [#8](https://github.com/o2alexanderfedin/slicevcs/issues/8), [#14](https://github.com/o2alexanderfedin/slicevcs/issues/14), [#3](https://github.com/o2alexanderfedin/slicevcs/issues/3) |
-| One-command reproducible build / contributor onboarding | In progress | [#65](https://github.com/o2alexanderfedin/slicevcs/issues/65) |
+| One-command reproducible build / contributor onboarding | Qualified v0.2.0 | [#65](https://github.com/o2alexanderfedin/slicevcs/issues/65) |
 
 The native storage engine is SliceFS. It already has an S3 backend, and a
 decentralized backend is planned; availability of that storage layer does not
@@ -54,12 +55,12 @@ and adverse results, not merely wins. The benchmark plan is [#7](https://github.
 
 Native SliceVCS does not expose a synthetic .git object database. A stock Git
 client, Git-only IDE integration, or a tool that parses .git directly is not
-automatically compatible. The Git interoperability roadmap starts with exact
-export of imported objects to a fresh real Git repository, then deterministic
-new native-to-Git mappings, then an authenticated Git transport bridge.
+automatically compatible. The Git interoperability roadmap now includes qualified exact export of
+imported history to a fresh real Git repository; deterministic new native-to-Git
+mappings, mirroring, and authenticated Git transport remain future work.
 A conventional Git client may still materialize its checkout. Native projected
-workspaces use the SliceVCS/Jujutsu interfaces; normal tools that just read the
-filesystem may use the read-only mount without knowing its VCS format.
+workspaces use the SliceVCS/Jujutsu interfaces; normal tools may read the mounted filesystem without knowing its VCS format;
+opt-in writable mounts support a deliberately bounded regular-file subset.
 
 ## Operational and maintenance risk
 

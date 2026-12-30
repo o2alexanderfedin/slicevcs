@@ -413,6 +413,6 @@ fn main() -> std::process::ExitCode {
     let mut wc_factories = jj_lib::workspace::WorkingCopyFactories::new();
     wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory { writable: false }));
     wc_factories.insert(projection::WRITABLE_NAME.to_owned(),Box::new(projection::Factory { writable:true }));
-    CliRunner::init().name("slicevcs").add_store_factories(factories)
+    CliRunner::init().name("slicevcs").version(env!("CARGO_PKG_VERSION")).add_store_factories(factories)
         .add_working_copy_factories(wc_factories).add_dispatch_hook(guard_native_maintenance).add_subcommand(run_command).run().into()
 }
