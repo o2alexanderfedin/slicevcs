@@ -3005,6 +3005,7 @@ dependencies = [
  "jj-core",
  "jj-lib",
  "jj-simple-stores",
+ "libc",
  "serde",
  "serde_json",
  "slicefs",

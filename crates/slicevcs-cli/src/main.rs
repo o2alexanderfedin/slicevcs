@@ -17,6 +17,10 @@ mod retention;
 mod projection;
 #[cfg(unix)]
 mod projection_fuse;
+#[cfg(unix)]
+mod pooled_revision;
+#[cfg(unix)]
+mod pooled_overlay;
 
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
@@ -40,9 +44,9 @@ enum Command {
     ProjectOverlayStatus,
     /// Read the selected projected root through SliceFS range reads, not the local disk.
     ProjectRead { path: String, #[arg(long, default_value_t=0)] offset: u64, #[arg(long)] length: Option<u64> },
-    /// Mount the current workspace's lazy, read-only view at an empty directory.
+    /// Mount the lazy view read-only by default; --writable enables bounded regular-file staging.
     #[cfg(unix)]
-    ProjectMount { mountpoint: std::path::PathBuf },
+    ProjectMount { mountpoint: std::path::PathBuf, #[arg(long)] writable: bool },
     /// Inventory all reachable native history; read-only, never a reclamation plan.
     RetentionInventory {
         #[arg(long, default_value_t=1_000_000)]
@@ -65,6 +69,21 @@ enum Command {
     /// Mount an exact immutable native commit read-only without making a working-copy commit.
     #[cfg(unix)]
     MountRevision { commit_id: String, mountpoint: std::path::PathBuf },
+    /// Mount a currently reachable pooled revision with shared immutable admission.
+    #[cfg(unix)]
+    MountPooledRevision { commit_id:String, mountpoint:std::path::PathBuf, #[arg(long,default_value_t=100_000)] max_commits:usize },
+    /// Create private durable staging for a pooled base revision; no checkout.
+    #[cfg(unix)]
+    OverlayInit { commit_id:String, directory:std::path::PathBuf },
+    /// Stage a complete regular file locally (including new files in existing directories).
+    #[cfg(unix)]
+    OverlayPut { directory:std::path::PathBuf, path:String, source:std::path::PathBuf, #[arg(long)] executable:Option<bool> },
+    /// Stage a regular-file deletion without touching the shared base.
+    #[cfg(unix)]
+    OverlayDelete { directory:std::path::PathBuf, path:String },
+    /// Read effective regular-file bytes from staging or the immutable base.
+    #[cfg(unix)]
+    OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64> },
 }
 
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
@@ -289,14 +308,56 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         #[cfg(unix)]
-        Command::ProjectMount { mountpoint } => {
+        Command::MountPooledRevision { commit_id, mountpoint, max_commits } => {
+            // Only obtain the workspace path via the loader; calling load_workspace
+            // would open an ordinary exclusive writer backend and may mutate indexes.
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let merge_options=helper.settings().merge_options().map_err(user_error)?;
+            let view=pooled_revision::open(&repo,&commit_id,max_commits,merge_options).await.map_err(user_error)?;
+            let path=helper.cwd().join(mountpoint);
+            std::thread::spawn(move || projection_fuse::mount(view,&path))
+                .join().map_err(|_|user_error("Projection mount thread panicked"))?
+                .map_err(user_error)?;
+            Ok(())
+        }
+        #[cfg(unix)]
+        Command::OverlayInit { commit_id,directory } => {
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let options=helper.settings().merge_options().map_err(user_error)?;
+            pooled_overlay::init(&repo,&helper.cwd().join(directory),&commit_id,options).await.map_err(user_error)
+        }
+        #[cfg(unix)]
+        Command::OverlayPut { directory,path,source,executable } => {
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let options=helper.settings().merge_options().map_err(user_error)?;
+            let overlay=pooled_overlay::Overlay::open(&repo,&helper.cwd().join(directory),options).await.map_err(user_error)?;
+            let mut input=std::fs::File::open(helper.cwd().join(source)).map_err(user_error)?;
+            overlay.put(&path,&mut input,executable).await.map_err(user_error)
+        }
+        #[cfg(unix)]
+        Command::OverlayDelete { directory,path } => {
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let options=helper.settings().merge_options().map_err(user_error)?;
+            let overlay=pooled_overlay::Overlay::open(&repo,&helper.cwd().join(directory),options).await.map_err(user_error)?;
+            overlay.delete(&path).await.map_err(user_error)
+        }
+        #[cfg(unix)]
+        Command::OverlayRead { directory,path,offset,length } => {
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let options=helper.settings().merge_options().map_err(user_error)?;
+            let overlay=pooled_overlay::Overlay::open(&repo,&helper.cwd().join(directory),options).await.map_err(user_error)?;
+            let mut output=ui.stdout_formatter();
+            overlay.read(&path,offset,length,&mut output).await.map_err(user_error)
+        }
+        #[cfg(unix)]
+        Command::ProjectMount { mountpoint,writable } => {
             let workspace = helper.load_workspace()?;
             let wc = workspace.working_copy().downcast_ref::<projection::Projected>()
                 .ok_or_else(|| user_error("Not a projected workspace"))?;
             let view = wc.projection();
             let path = helper.cwd().join(mountpoint);
             // The FUSE loop must not nest the CLI's async executor.
-            std::thread::spawn(move || projection_fuse::mount(view, &path))
+            std::thread::spawn(move || projection_fuse::mount_mode(view, &path,writable))
                 .join().map_err(|_| user_error("Projection mount thread panicked"))?
                 .map_err(user_error)?;
             Ok(())
