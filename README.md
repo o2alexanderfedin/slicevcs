@@ -19,7 +19,9 @@ storage pool.
 **Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
 For evaluation, supported workflows, compatibility boundaries and contribution
-entry points, see the [Adoption guide](docs/adoption.md).
+entry points, see the [Adoption guide](docs/adoption.md). Product requirements,
+architecture and tracked delivery gates are in the [PRD](docs/prd.md),
+[technical architecture](docs/architecture.md) and [roadmap](docs/roadmap.md).
 
 ## Why SliceVCS?
 
