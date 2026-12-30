@@ -16,7 +16,8 @@ created. Only a regular file is staged, never the full directory tree.
 ## Supported subset and consistency
 
 * Regular-file read, create (0644 or 0755 effective mode), overwrite at offsets,
-  append, truncate, and unlink. Offset growth fills zeros.
+  append, truncate, and unlink. Offset growth fills zeros. The later sibling
+  [atomic rename/replace experiment](writable-fuse-rename.md) extends this subset.
 * Each successful callback stages the complete touched file via a temporary
   file, streaming the unchanged prefix in 1 MiB chunks. Maximum resulting or
   preserved file size is 64 MiB; one write request is limited to 8 MiB.
@@ -34,7 +35,8 @@ created. Only a regular file is staged, never the full directory tree.
   dirty data to publish. They never retry a stale edit. Error after publication,
   process interruption, and operation/overlay transaction boundaries retain
   #46's limitations; no power-loss test or stronger durability claim.
-* No rename, mkdir, chmod/chown, hard links, symlink creation/removal,
+* No cross-directory or directory rename, mkdir, chmod/chown, hard links,
+  symlink creation/removal,
   xattrs, mmap writeback, or arbitrary permission/time metadata. Empty directory
   preservation, multiple concurrent writers, full POSIX inode/open-unlinked
   writer behavior, and stale nested directory handle refresh are future work.
