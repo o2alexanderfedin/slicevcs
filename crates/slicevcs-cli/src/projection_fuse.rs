@@ -2,7 +2,7 @@
 use std::{collections::HashMap, ffi::OsStr, io::{self, Seek, SeekFrom, Write}, os::unix::fs::MetadataExt, path::Path,
     sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
 use fuser::{Filesystem, Request, ReplyEntry, ReplyAttr, ReplyData, ReplyOpen, ReplyDirectory,
-    ReplyEmpty, ReplyWrite, ReplyCreate, BsdFileFlags, TimeOrNow, Owner, WriteFlags, Errno, FopenFlags, Generation, INodeNo, FileHandle, FileAttr, FileType, OpenFlags, OpenAccMode, LockOwner};
+    ReplyEmpty, ReplyWrite, ReplyCreate, RenameFlags, BsdFileFlags, TimeOrNow, Owner, WriteFlags, Errno, FopenFlags, Generation, INodeNo, FileHandle, FileAttr, FileType, OpenFlags, OpenAccMode, LockOwner};
 use jj_lib::{backend::{TreeId, TreeValue}, repo_path::{RepoPath, RepoPathBuf, RepoPathComponent}};
 use crate::projection::{Projection, FileEdit};
 
@@ -309,6 +309,38 @@ impl Filesystem for Fs {
             let operation=self.fresh(&p,None)?;
             let node=self.child(&p,name)?;
             self.stage(&node,&operation,FileEdit::Remove).map(|_|())
+        })();
+        match result {Ok(())=>reply.ok(),Err(e)=>reply.error(eno(e))}
+    }
+    fn rename(&self,_:&Request,parent:INodeNo,name:&OsStr,newparent:INodeNo,newname:&OsStr,
+        flags:RenameFlags,owner:Option<Owner>,reply:ReplyEmpty) {
+        if !self.writable {reply.error(Errno::EROFS);return;}
+        // Only same-directory POSIX rename/replace, not renameat2 exchange,
+        // no-replace or whiteout (including platform-specific flags).
+        if !flags.is_empty() || owner.is_some() || parent!=newparent {
+            reply.error(Errno::ENOTSUP);return;
+        }
+        let _serial=self.mutations.lock().unwrap();
+        let result=(||{
+            let p=self.node(parent)?;
+            let operation=self.fresh(&p,None)?;
+            if !matches!(self.value(&p)?,TreeValue::Tree(_)){return Err(invalid("rename parent is not a projected directory"));}
+            let from=self.child(&p,name)?;
+            let to=self.child(&p,newname)?;
+            let source_ino=self.index.lock().unwrap().numbers.get(&from).copied().map(INodeNo);
+            let root=futures::executor::block_on(self.view.rename_at(&p.root,&operation,&from.path,&to.path))?;
+            if root!=p.root {
+                // The kernel may move the source dentry to its new name rather
+                // than lookup a fresh inode. Follow that inode for new opens;
+                // every existing OpenFile retains the captured immutable Node.
+                if let Some(ino)=source_ino {
+                    self.rebind(ino,Node {root:root.clone(),path:to.path},None);
+                }
+                // An open directory stream has its own pinned Node. Refresh
+                // only the parent inode for subsequent child lookups.
+                if parent!=ROOT {self.rebind(parent,Node {root,path:p.path},None);}
+            }
+            Ok(())
         })();
         match result {Ok(())=>reply.ok(),Err(e)=>reply.error(eno(e))}
     }

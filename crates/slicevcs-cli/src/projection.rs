@@ -1,6 +1,6 @@
 //! Projected working-copy foundation. Jujutsu owns history; SliceFS owns
 //! file manifests/chunks. Writable mode stages whole-file edits as immutable
-//! overlay roots; FUSE itself remains read-only.
+//! overlay roots; writable FUSE callbacks consume this same staging contract.
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 use async_trait::async_trait;
 use jj_core::object_id::ObjectId;
@@ -187,6 +187,51 @@ impl Projected {
         let mut builder=MergedTreeBuilder::new(base);
         builder.set_or_remove(path.to_owned(),replacement);
         let next=builder.write_tree().await.map_err(wc_err)?;
+        wc.publish_changed_tree(path,next).await
+    }
+
+    // Rename only sibling regular files. Both names are validated against the
+    // very same locked root, and neither mutation may publish independently.
+    #[cfg(unix)]
+    async fn rename_file_at(&self, from: &RepoPath, to: &RepoPath,
+        expected: (&TreeId,&str)) -> Result<TreeId,WorkingCopyStateError> {
+        let (mut wc,_lock)=self.lock_mutation()?;
+        if !wc.writable {return Err(wc_err(unsupported("project-add --writable is required for renames")));}
+        validate_edit_path(from).map_err(wc_err)?;
+        validate_edit_path(to).map_err(wc_err)?;
+        if from.parent()!=to.parent() {return Err(wc_err(unsupported("only sibling regular-file renames are supported")));}
+        let base=wc.overlay.as_ref().unwrap_or(&wc.tree).clone();
+        if base.tree_ids().as_resolved()!=Some(expected.0) || wc.operation.hex()!=expected.1 {
+            return Err(wc_err(io::Error::new(io::ErrorKind::WouldBlock,"stale projection generation")));
+        }
+        for ancestor in from.ancestors().skip(1).filter(|p|!p.is_root()) {
+            let value=base.path_value(ancestor).await.map_err(wc_err)?.into_resolved()
+                .map_err(|_|wc_err(unsupported("conflicted parent path")))?;
+            if !matches!(value,Some(TreeValue::Tree(_))) {
+                return Err(wc_err(unsupported("rename parent is not a directory")));
+            }
+        }
+        let source=base.path_value(from).await.map_err(wc_err)?.into_resolved()
+            .map_err(|_|wc_err(unsupported("conflicted source path")))?
+            .ok_or_else(||wc_err(io::Error::new(io::ErrorKind::NotFound,"rename source does not exist")))?;
+        if !matches!(&source,TreeValue::File{..}) {return Err(wc_err(unsupported("rename source must be a regular file")));}
+        if from==to {return Ok(expected.0.clone());}
+        let target=base.path_value(to).await.map_err(wc_err)?.into_resolved()
+            .map_err(|_|wc_err(unsupported("conflicted target path")))?;
+        if !matches!(target,None|Some(TreeValue::File{..})) {
+            return Err(wc_err(unsupported("rename target may only be absent or a regular file")));
+        }
+        // Preserve the source's exact content ID, executable bit and copy ID.
+        // No file payload is copied and the overwritten target's old tree
+        // remains available. Both edits become one immutable tree root.
+        let mut builder=MergedTreeBuilder::new(base);
+        builder.set_or_remove(from.to_owned(),None);
+        builder.set_or_remove(to.to_owned(),Some(source));
+        let next=builder.write_tree().await.map_err(wc_err)?;
+        wc.publish_changed_tree(from,next).await
+    }
+
+    async fn publish_changed_tree(&mut self,path:&RepoPath,next:MergedTree)->Result<TreeId,WorkingCopyStateError> {
         // The backend syncs file manifests before return. Legacy tree objects
         // need explicit sync of rewritten ancestor entries before the state
         // points at them; v4 packed tree writes already sync data/index.
@@ -200,8 +245,8 @@ impl Projected {
             }
         }
         let root=next.tree_ids().as_resolved().cloned().ok_or_else(||wc_err(unsupported("unresolved staged tree")))?;
-        wc.overlay = if next.tree_ids_and_labels() == wc.tree.tree_ids_and_labels() { None } else { Some(next) };
-        wc.save()?;
+        self.overlay = if next.tree_ids_and_labels() == self.tree.tree_ids_and_labels() { None } else { Some(next) };
+        self.save()?;
         Ok(root)
     }
 
@@ -368,6 +413,15 @@ impl Projection {
         let wc=Projected::load(self.store.clone(),control.clone(),state.clone(),true).map_err(io::Error::other)?;
         wc.stage_file_at(path,edit,Some((root,operation))).await.map_err(|e| {
             match e.err.downcast::<io::Error>() { Ok(err)=>*err, Err(err)=>io::Error::other(err) }
+        })
+    }
+    #[cfg(unix)]
+    pub async fn rename_at(&self,root:&TreeId,operation:&str,from:&RepoPath,to:&RepoPath)->io::Result<TreeId> {
+        self.require_writable()?;
+        let ProjectionRoot::Workspace {state,control}=&self.root else {return Err(unsupported("fixed revision"));};
+        let wc=Projected::load(self.store.clone(),control.clone(),state.clone(),true).map_err(io::Error::other)?;
+        wc.rename_file_at(from,to,(root,operation)).await.map_err(|e| {
+            match e.err.downcast::<io::Error>() {Ok(err)=>*err,Err(err)=>io::Error::other(err)}
         })
     }
     pub fn active_root(&self) -> io::Result<TreeId> {

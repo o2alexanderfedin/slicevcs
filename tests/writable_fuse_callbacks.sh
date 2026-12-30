@@ -13,6 +13,8 @@ if [[ "${PACKED_TREES:-0}" == 1 ]]; then extra+=(--packed-trees); fi
 "$BIN" init-slice "${extra[@]}"
 printf abcdef > base
 printf keep > delete-me
+mkdir docs
+printf nested > docs/keep
 "$BIN" commit -m base
 BASE=$("$BIN" log -r '@-' --no-graph -T commit_id)
 "$BIN" project-add "$root/control" --name writer --writable
@@ -91,8 +93,10 @@ with open(m/"delete-me","rb",buffering=0) as f:
     os.unlink(m/"delete-me")
     assert f.read()==b"keep"
     assert not (m/"delete-me").exists()
-fail(lambda:os.rename(m/"created",m/"renamed"),{errno.ENOSYS,errno.ENOTSUP,errno.EPERM})
-assert (m/"created").exists()
+fail(lambda:os.rename(m/"created",m/"docs"/"renamed"),{errno.ENOSYS,errno.ENOTSUP,errno.EPERM,errno.EXDEV,errno.ESTALE})
+assert (m/"created").read_bytes()==b"binary\0data"
+assert (m/"docs"/"keep").read_bytes()==b"nested"
+assert not (m/"docs"/"renamed").exists()
 # An external CLI staging operation must make an already-open writer stale.
 fd=os.open(m/"base",os.O_RDWR)
 try:

@@ -62,6 +62,15 @@ impl SliceBackend {
         std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
         std::fs::File::open(directory)?.sync_all()
     }
+    #[cfg(unix)]
+    pub(crate) fn is_pooled_writer(&self)->bool { self.pool_guard.is_some() && !self.readonly }
+    #[cfg(unix)]
+    pub(crate) fn sync_pooled_commit(&self,id:&CommitId)->io::Result<()> {
+        if !self.is_pooled_writer(){return Err(io::Error::other("exclusive pooled writer required"));}
+        let directory=self.path.join("commits");
+        std::fs::File::open(directory.join(id.hex()))?.sync_all()?;
+        std::fs::File::open(directory)?.sync_all()
+    }
     pub(crate) fn load(path: &Path) -> Result<Self, BackendLoadError> {
         // Validate without opening or creating anything in an incompatible store.
         let mode=crate::store_format::validate_mode(path).map_err(BackendLoadError::new)?;

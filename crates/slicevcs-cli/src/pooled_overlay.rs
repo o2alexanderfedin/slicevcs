@@ -1,6 +1,6 @@
 //! Durable private staging for a fixed immutable pooled revision.
-//! Whole-file puts and tombstones only. No publication, mount callbacks,
-//! shared-store writes, or implicit working-copy snapshot are performed here.
+//! Whole-file puts and tombstones only. Local staging does not mutate the
+//! shared store; preparation hands private records to the explicit CAS path.
 use std::{fs,io::{self,Read,Write,Seek,SeekFrom},path::{Path,PathBuf},os::unix::fs::{DirBuilderExt,PermissionsExt}};
 use jj_core::files::MergeOptions;
 use jj_lib::{backend::TreeValue,repo_path::RepoPath};
@@ -28,20 +28,38 @@ fn read_marker(root:&Path)->io::Result<State> {
 }
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {version:u32,directory:PathBuf,binding:OverlayBinding,commit:String}
+struct State {version:u32,directory:PathBuf,binding:OverlayBinding,commit:String,
+    #[serde(default)]
+    publication:Option<PublicationBase>,
+}
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PublicationBase {pub(crate) bookmark:String,pub(crate) operation:String}
+pub(crate) enum StagedChange {Delete,File{executable:bool,file:fs::File}}
+pub(crate) struct Prepared {
+    pub(crate) root:PathBuf,
+    pub(crate) binding:OverlayBinding,
+    pub(crate) commit:String,
+    pub(crate) publication:PublicationBase,
+    pub(crate) changes:Vec<(String,StagedChange)>,
+    // Lock held across the entire writer admission/transaction. The
+    // Projection and its shared admission are NOT retained here.
+    _lock:fs::File,
+}
 fn new_path(p:&Path)->io::Result<PathBuf> {
     let name=p.file_name().ok_or_else(||invalid("missing overlay directory name"))?;
     let parent=p.parent().ok_or_else(||invalid("missing overlay parent"))?.canonicalize()?;
     Ok(parent.join(name))
 }
-pub(crate) async fn init(repo:&Path, root:&Path, commit:&str, options:MergeOptions)->io::Result<()> {
+pub(crate) async fn init(repo:&Path, root:&Path, commit:&str, options:MergeOptions, bookmark:Option<String>)->io::Result<()> {
     let root=new_path(root)?;
-    let view=pooled_revision::open(repo,commit,100_000,options).await?;
+    let (view,operation)=pooled_revision::open_bound(repo,commit,100_000,options,bookmark.as_deref()).await?;
     let binding=pool::overlay_binding(repo,&root)?;
     private_dir(&root)?; // never reuse existing/half-initialized storage
     private_dir(&root.join("records"))?;
     fs::OpenOptions::new().write(true).create_new(true).open(root.join(LOCK))?.sync_all()?;
-    let state=State{version:1,directory:root.clone(),binding,commit:commit.into()};
+    let publication=bookmark.map(|bookmark|PublicationBase{bookmark,operation});
+    let state=State{version:1,directory:root.clone(),binding,commit:commit.into(),publication};
     let mut temp=tempfile::NamedTempFile::new_in(&root)?;
     serde_json::to_writer(temp.as_file_mut(),&state).map_err(io::Error::other)?;
     temp.as_file().sync_all()?;
@@ -52,7 +70,7 @@ pub(crate) async fn init(repo:&Path, root:&Path, commit:&str, options:MergeOptio
     Ok(())
 }
 
-pub(crate) struct Overlay {root:PathBuf,view:Projection,_lock:fs::File}
+pub(crate) struct Overlay {root:PathBuf,view:Projection,state:State,_lock:fs::File}
 enum Entry {Missing,Deleted,File{executable:bool,file:fs::File}}
 impl Overlay {
     pub(crate) async fn open(repo:&Path,path:&Path,options:MergeOptions)->io::Result<Self> {
@@ -68,7 +86,7 @@ impl Overlay {
         let view=pooled_revision::open(repo,&state.commit,100_000,options).await?;
         if pool::overlay_binding(repo,&root)?!=state.binding{return Err(invalid("overlay belongs to another repository/pool"));}
         dir(&root.join("records"))?;
-        Ok(Self{root,view,_lock:lock})
+        Ok(Self{root,view,state,_lock:lock})
     }
     fn path_components(path:&str)->io::Result<Vec<&str>> {
         if path.is_empty()||path.starts_with('/')||path.contains('\0')||
@@ -164,6 +182,73 @@ impl Overlay {
         }
         self.save(path,[0,0],&mut io::empty())
     }
+
+    // Enumerate only local overlay records, not the base filesystem. Corrupt
+    // records/unknown files fail closed; crash-left temporary data is retained.
+    // Bounds deliberately make this an initial limited publication surface.
+    fn staged_paths(&self)->io::Result<Vec<String>>{
+        let mut stack=vec![(self.root.join("records"),String::new(),0usize)];
+        let mut paths=Vec::new();let mut seen=0usize;
+        while let Some((dir,prefix,depth))=stack.pop(){
+            for entry in fs::read_dir(&dir)?{
+                let entry=entry?;
+                seen=seen.checked_add(1).ok_or_else(||invalid("staging entry count overflow"))?;
+                if seen>100_000||depth>128{return Err(invalid("staging publication entry/depth budget exceeded"));}
+                let ty=entry.file_type()?;
+                let name=entry.file_name();
+                let name=name.to_str().ok_or_else(||invalid("non-UTF-8 staging record name"))?;
+                if name==RECORD {
+                    if !ty.is_file()||prefix.is_empty(){return Err(invalid("invalid staged record"));}
+                    Self::path_components(&prefix)?;
+                    paths.push(prefix.clone());
+                }else{
+                    let raw=name.strip_prefix("p-").ok_or_else(||invalid("unrecognized staging data; recover manually"))?;
+                    if !ty.is_dir()||raw.is_empty()||raw.len()%2!=0||raw.len()>240||
+                        !raw.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
+                        return Err(invalid("invalid staged record directory"));
+                    }
+                    let mut bytes=Vec::with_capacity(raw.len()/2);
+                    for i in (0..raw.len()).step_by(2){bytes.push(u8::from_str_radix(&raw[i..i+2],16).map_err(io::Error::other)?);}
+                    let part=String::from_utf8(bytes).map_err(io::Error::other)?;
+                    if part.contains('/') {return Err(invalid("escaped staging path component"));}
+                    let path=if prefix.is_empty(){part}else{format!("{prefix}/{part}")};
+                    Self::path_components(&path)?;
+                    if path.len()>4096{return Err(invalid("staging publication path budget exceeded"));}
+                    stack.push((entry.path(),path,depth+1));
+                }
+            }
+        }
+        paths.sort();
+        Ok(paths)
+    }
+
+    pub(crate) async fn prepare(self)->io::Result<Prepared>{
+        let publication=self.state.publication.clone()
+            .ok_or_else(||invalid("overlay is not publish-bound; use overlay-init --bookmark"))?;
+        let mut changes=Vec::new();
+        for path in self.staged_paths()?{
+            // Validate both paths and existing parent/type restrictions
+            // against the exact immutable original base under shared admission.
+            let base=self.base_value(&path).await?;
+            let change=match self.entry(&path)?{
+                Entry::File{executable,file}=>StagedChange::File{executable,file},
+                Entry::Deleted if base.is_some()=>StagedChange::Delete,
+                Entry::Deleted=>continue, // staged new file then removed
+                Entry::Missing=>return Err(invalid("staging record disappeared")),
+            };
+            // One open file per put, subject to the process fd limit. If it
+            // exhausts descriptors this fails before releasing read admission.
+            changes.push((path,change));
+        }
+        if changes.is_empty(){return Err(invalid("no effective staged changes"));}
+        let Self{root,view,state,_lock}=self;
+        let State{binding,commit,..}=state;
+        // No asynchronous read or detached payload reader escapes prepare().
+        // Explicitly destroy the immutable front BEFORE opening a writer.
+        drop(view);
+        Ok(Prepared{root,binding,commit,publication,changes,_lock})
+    }
+
     pub(crate) async fn read(&self,path:&str,offset:u64,length:Option<u64>,out:&mut dyn Write)->io::Result<()> {
         let base=self.base_value(path).await?;
         let mut remaining=length.unwrap_or(u64::MAX);

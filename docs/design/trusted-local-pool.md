@@ -139,14 +139,62 @@ the staging record directory directly. It is not a second physical checkout,
 does not change the shared chunk store or commit graph, does not deduplicate
 staged payloads, and is not production isolation against hostile processes.
 
-Publication is deliberately **not implemented**. It must release all shared
-leases before attempting exclusive admission (never upgrade in-place), acquire
-an exclusive admission and appropriate repository transaction, verify the
-repository identity and originally recorded base/expected ref against current
-state, and either create a new validated commit or fail without discarding
-private records. A mounted shared reader will still block publication under
-the present conservative lease policy. The per-overlay staging record must
-remain intact until a durable successful publication has been verified.
+### Conditional stage publication (experimental)
+
+To publish, opt in at initialization with an existing resolved bookmark
+whose current head is the exact lowercase full base commit:
+
+```sh
+slicevcs overlay-init FULL_NATIVE_COMMIT_ID /private/workspace-b --bookmark main
+slicevcs overlay-put /private/workspace-b src/main.rs /local-edits/main.rs
+slicevcs overlay-publish /private/workspace-b --message 'Update implementation' --request-id stage-b-1
+```
+
+The optional bookmark binding captures the actual single published operation
+generation and bookmark head under the same shared admission as the base
+revision. Old/unbound overlays remain usable for staged reads but cannot be
+published. The generation check is intentionally conservative: even changes
+to unrelated bookmarks or operation metadata may require constructing a new
+stage from the new base. A moved bookmark (including move-away-and-back) cannot
+be forced by retrying an old stage. Stage rebasing and conflict resolution
+are not part of this gate.
+
+Publication first locks the local staging directory, obtains shared pool
+admission, validates/enumerates only staged records against the original
+immutable base, and holds complete local file handles. It then destroys the
+entire read front before attempting the ordinary nonblocking exclusive pool
+writer. The independent staging lock is retained throughout. There is no
+shared-to-exclusive upgrade; a mounted reader blocks publication, not local
+staging. The explicit bound pool/repository identity is checked again while
+the exclusive writer is live. A stale generation/head is refused before
+writing any staged contents.
+
+The writer preserves existing untouched tree entries and copy IDs, streams
+only staged replacement files into the native SliceFS library, builds
+changed trees and a single immutable child commit, and syncs the newly
+referenced legacy trees and commit object. The commit and new bookmark target
+are staged within **one unpublished Jujutsu operation**, not a preliminary
+visible commit followed by a separate pointer edit. Under the concrete
+operation-head lock the current generation/head is compared again, then the
+existing local CAS operation-head mechanism publishes the new operation.
+The persisted publication receipt and bookmark are checked. Ordinary stale
+or busy refusals move no ref. An I/O error during operation-head publication
+can have an ambiguous outcome; inspect ref-state before doing anything else.
+No operation/index crash/power-loss guarantee is made. This is a trusted
+cooperating local writer protocol, not concurrent writers, ACL or distributed
+CAS.
+
+Every stage is retained, including after successful publication. A losing
+second stage remains readable as long as its immutable base remains reachable.
+A stale or already-published stage is not silently rebound or retried
+(idempotent retry requires inspecting the existing recorded target; this
+command does not deduce it from possibly edited staging records). Immutable
+unpublished objects left by a failed post-preparation attempt are retained;
+no collector or auto-delete/cleanup is enabled. The first implementation is
+limited to 100,000 staging filesystem entries, path depth up to 128 and
+4,096 bytes, subject to the local filesystem and available process file
+descriptors. Unknown or crash-left temporary staging files cause explicit
+refusal rather than silent data loss.
 
 `tests/pooled_overlay.sh` reuses the pooled repository fixture, holds an actual
 immutable FUSE mount while two independent staging commands rendezvous at
@@ -154,3 +202,14 @@ separate FIFOs after acquisition, and verifies isolated staged bytes, range
 reads, tombstones, member binding, no full checkout, base file integrity and
 unchanged pool/repository file manifests. The new Rust code and mounted fixture
 require qualification before the facility is described as supported.
+
+
+`tests/pooled_overlay_publication.sh` exercises both v5/v6 pooled stores.
+Two independent stages bind the same bookmark A; publication while an
+immutable A FUSE reader is mounted must promptly refuse and keep staged
+bytes. After unmount, the first stage publishes one direct child B; the
+second is refused without a generation change and remains readable. New
+processes mount A and B concurrently and verify modified nested files,
+deleted files, an executable, unchanged A, and ancestry. Rust build,
+actual FUSE runtime, and crash tests remain unqualified; no measurement
+or support claim is implied.
