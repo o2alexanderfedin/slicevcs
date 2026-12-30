@@ -4,9 +4,11 @@
 //! See docs/design/signed-ref-advertisements.md for trust and durability boundaries.
 use jj_core::signing::{SigStatus, SigningBackend};
 use jj_lib::ssh_signing::SshBackend;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 const DOMAIN: &[u8] = b"SliceVCS/ref-advertisement/v1\0";
+const POLICY_DOMAIN: &[u8] = b"SliceVCS/ref-advertisement/v2\0";
 const ID_BYTES: usize = 32;
 const COMMIT_BYTES: usize = 64;
 const MAX_NAME: usize = 256;
@@ -95,8 +97,24 @@ fn fingerprint(s: &str) -> bool {
         && hash.as_bytes().last().is_some_and(|b| b"AEIMQUYcgkosw048".contains(b))
 }
 
+/// V2 binds a proposal to a tenant and policy generation in its signature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PolicyBinding {
+    tenant: Identity,
+    generation: NonZeroU64,
+}
+impl PolicyBinding {
+    pub fn new(tenant: Identity, generation: NonZeroU64) -> Result<Self, Error> {
+        if tenant == [0; ID_BYTES] { return Err(Error::InvalidIdentity); }
+        Ok(Self { tenant, generation })
+    }
+    pub fn tenant(&self) -> &Identity { &self.tenant }
+    pub fn generation(&self) -> NonZeroU64 { self.generation }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Advertisement {
+    policy: Option<PolicyBinding>,
     scope: Scope,
     actor: String,
     key: String,
@@ -123,13 +141,26 @@ impl Advertisement {
         if expected == target {
             return Err(Error::InvalidTransition);
         }
-        Ok(Self { scope, actor, key, sequence, expected, target })
+        Ok(Self { policy: None, scope, actor, key, sequence, expected, target })
     }
+
+    /// Construct a V2 proposal. The guard still checks the signed binding
+    /// against trusted authentication, policy authority, and routing data.
+    pub fn bind_policy(mut self, binding: PolicyBinding) -> Self {
+        self.policy = Some(binding);
+        self
+    }
+
+    pub fn policy_binding(&self) -> Option<&PolicyBinding> { self.policy.as_ref() }
 
     // Canonical signing input. Fixed order, big-endian lengths/sequence,
     // fixed-width identifiers and strictly encoded optional commits.
     pub fn signing_bytes(&self) -> Vec<u8> {
-        let mut out = DOMAIN.to_vec();
+        let mut out = if self.policy.is_some() { POLICY_DOMAIN.to_vec() } else { DOMAIN.to_vec() };
+        if let Some(binding) = &self.policy {
+            out.extend_from_slice(&binding.tenant);
+            out.extend_from_slice(&binding.generation.get().to_be_bytes());
+        }
         out.extend_from_slice(&self.scope.repository);
         out.extend_from_slice(&self.scope.root);
         write_string(&mut out, &self.scope.namespace);
@@ -217,7 +248,16 @@ impl<'a> Reader<'a> {
 pub fn decode_wire(input: &[u8]) -> Result<(Advertisement, &[u8]), Error> {
     if input.len() > MAX_WIRE { return Err(Error::TooLarge); }
     let mut read = Reader { input, position: 0 };
-    if read.take(DOMAIN.len())? != DOMAIN { return Err(Error::InvalidEncoding); }
+    let domain = read.take(DOMAIN.len())?;
+    let policy = if domain == POLICY_DOMAIN {
+        let tenant = read.array()?;
+        let generation = NonZeroU64::new(u64::from_be_bytes(read.array()?)).ok_or(Error::InvalidSequence)?;
+        Some(PolicyBinding::new(tenant, generation)?)
+    } else if domain == DOMAIN {
+        None
+    } else {
+        return Err(Error::InvalidEncoding);
+    };
     let repository = read.array()?;
     let root = read.array()?;
     let namespace = read.string(MAX_NAMESPACE)?;
@@ -228,7 +268,8 @@ pub fn decode_wire(input: &[u8]) -> Result<(Advertisement, &[u8]), Error> {
     let expected = read.commit()?;
     let target = read.commit()?;
     let scope = Scope::new(repository, root, namespace, name)?;
-    let ad = Advertisement::new(scope, actor, key, sequence, expected, target)?;
+    let mut ad = Advertisement::new(scope, actor, key, sequence, expected, target)?;
+    ad.policy = policy;
     if ad.signing_bytes().as_slice() != &input[..read.position] {
         return Err(Error::InvalidEncoding);
     }
