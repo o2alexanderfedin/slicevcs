@@ -181,6 +181,19 @@ impl Fs {
     }
 }
 impl Filesystem for Fs {
+    fn init(&mut self, _: &Request, config: &mut fuser::KernelConfig) -> io::Result<()> {
+        // Without ATOMIC_O_TRUNC the kernel can split open(O_TRUNC) into
+        // OPEN and a separate handle-less SETATTR. The latter would advance
+        // the root but leave the new writer pinned to the pre-truncate root.
+        // Require atomic truncate on writable mounts rather than rebinding
+        // unrelated/stale handles or silently accepting the split operation.
+        if self.writable {
+            config.add_capabilities(fuser::InitFlags::FUSE_ATOMIC_O_TRUNC)
+                .map_err(|_| io::Error::new(io::ErrorKind::Unsupported,
+                    "writable projection requires FUSE_ATOMIC_O_TRUNC"))?;
+        }
+        Ok(())
+    }
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let result = (|| { let node = self.child(&self.node(parent)?, name)?;
             let ino = self.inode(&node); self.attr(&node, ino) })();
@@ -200,6 +213,10 @@ impl Filesystem for Fs {
                 Ok(_) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
             }
             return;
+        }
+        // Do not silently ignore a truncating read-only descriptor.
+        if flags.acc_mode()==OpenAccMode::O_RDONLY && flags.0 & libc::O_TRUNC != 0 {
+            reply.error(Errno::ENOTSUP); return;
         }
         let _serial=self.mutations.lock().unwrap();
         let result=(|| {
