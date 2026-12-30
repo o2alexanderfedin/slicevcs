@@ -40,7 +40,7 @@ fn error(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
-fn check_name(name: &str) -> io::Result<()> {
+pub(crate) fn check_name(name: &str) -> io::Result<()> {
     // Deliberately restricted stable namespace for this protocol version.
     if name.is_empty() || name.len() > 255 || !name.split('/').all(|part| {
         !part.is_empty() && part.as_bytes()[0].is_ascii_alphanumeric()
@@ -221,6 +221,130 @@ pub async fn publish(
     let mut receipt = retry_at_head(&published, &req)?
         .ok_or_else(|| error("Publication outcome unknown: receipt not found"))?;
     receipt.status = "published";
+    Ok(receipt)
+}
+
+
+/// Create the immutable child commit and advance its bookmark in ONE
+/// unpublished Jujutsu operation, then publish exactly that operation with the
+/// same generation/head comparison as ordinary ref CAS. Caller has already
+/// dropped the prepared overlay's entire shared SliceFS front and opened an
+/// exclusive pooled writer; the local staging lock stays held until return.
+/// A stale/blocked request does not move any ref, and staging is NEVER deleted.
+#[cfg(unix)]
+pub(crate) async fn publish_overlay(
+    loader:&RepoLoader,repo_path:&std::path::Path,prepared:crate::pooled_overlay::Prepared,
+    message:String,request_id:String
+)->io::Result<Receipt>{
+    use crate::pooled_overlay::StagedChange;
+    use jj_core::{backend::{CopyId,TreeValue},merged_tree_builder::MergedTreeBuilder};
+    use futures::io::AllowStdIo;
+    use std::collections::BTreeSet;
+    check_name(&prepared.publication.bookmark)?;
+    check_request_id(&request_id)?;
+    concrete_lock_store(loader)?;
+    let mut req=Request{
+        name:prepared.publication.bookmark.clone(),
+        expected_operation:prepared.publication.operation.clone(),
+        expected_head:Some(prepared.commit.clone()),target:String::new(),request_id,
+    };
+
+    let base={
+        let _guard=loader.op_heads_store().lock().await.map_err(io::Error::other)?;
+        let repo=load_single(loader).await?;
+        let backend=repo.store().backend_impl::<SliceBackend>().ok_or_else(||error("native SliceFS backend required"))?;
+        if !backend.is_pooled_writer(){return Err(error("exclusive pooled writer required"));}
+        if crate::pool::overlay_binding(repo_path,&prepared.root)?!=prepared.binding{
+            return Err(error("staging pool/repository binding changed"));
+        }
+        check_expected(&repo,&req)?;
+        // Only the ordinary CAS path supports an idempotent receipt retry
+        // when the caller supplies the prior target ID. Here the staged
+        // records might have changed since success, so never infer a retry.
+        if let Some(raw)=repo.operation().metadata().attributes.get(RECEIPT_ATTRIBUTE){
+            let prior:Request=serde_json::from_str(raw).map_err(io::Error::other)?;
+            if prior.request_id==req.request_id{return Err(error("Request ID already used"));}
+        }
+        repo
+    };
+    let old_id=commit_id(&base,&prepared.commit)?;
+    if !base.index().has_id(&old_id).await.map_err(io::Error::other)? {
+        return Err(error("Overlay base not indexed in current published operation"));
+    }
+    let old=base.store().get_commit_async(&old_id).await.map_err(io::Error::other)?;
+    let old_tree=old.tree();
+    if old_tree.tree_ids().as_resolved().is_none(){return Err(error("Unresolved overlay base tree"));}
+    let mut builder=MergedTreeBuilder::new(old_tree.clone());
+    let mut ancestors=BTreeSet::new();
+    for (path,change) in prepared.changes.iter(){
+        let path=RepoPathBuf::from_internal_string(path.clone()).map_err(io::Error::other)?;
+        let mut parent=path.parent();
+        while let Some(p)=parent{ancestors.insert(p.to_owned());parent=p.parent();}
+        // Re-read the old immutable entry to preserve its existing copy ID.
+        let old_value=old_tree.path_value(&path).await.map_err(io::Error::other)?
+            .into_resolved().map_err(|_|error("Conflicted overlay entry"))?;
+        let copy_id=match old_value{
+            Some(TreeValue::File{copy_id,..})=>copy_id,
+            None=>CopyId::placeholder(),
+            _=>return Err(error("Unsupported non-regular overlay entry")),
+        };
+        let value=match change{
+            StagedChange::Delete=>None,
+            StagedChange::File{executable,file}=>{
+                // The detached File handle points to a completed local record
+                // after its 2-byte header, protected by the same stage lock.
+                let mut input=AllowStdIo::new(file.try_clone()?);
+                let id=base.store().write_file(&path,&mut input).await.map_err(io::Error::other)?;
+                Some(TreeValue::File{id,executable:*executable,copy_id})
+            }
+        };
+        builder.set_or_remove(path,value);
+    }
+    let tree=builder.write_tree().await.map_err(io::Error::other)?;
+    let root=tree.tree_ids().as_resolved().ok_or_else(||error("Unresolved staged tree"))?;
+    if tree.tree_ids_and_labels()==old_tree.tree_ids_and_labels(){
+        return Err(error("Staged changes produce the original tree"));
+    }
+    let backend=base.store().backend_impl::<SliceBackend>().ok_or_else(||error("native backend required"))?;
+    backend.sync_projected_tree(root)?;
+    // Sync newly referenced ancestor metadata in v5. Packed v6 already syncs
+    // records/indexes inside write_tree. Deleted empty parents are absent.
+    for path in ancestors{
+        if path.is_root(){continue;}
+        match tree.path_value(&path).await.map_err(io::Error::other)?.into_resolved()
+            .map_err(|_|error("Conflicted staged ancestor"))?{
+            Some(TreeValue::Tree(id))=>backend.sync_projected_tree(&id)?,
+            None=>{},
+            _=>return Err(error("Non-directory staged ancestor")),
+        }
+    }
+
+    let mut tx=base.start_transaction();
+    let commit=tx.repo_mut().new_commit(vec![old_id],tree).set_description(message).write().await.map_err(io::Error::other)?;
+    backend.sync_pooled_commit(commit.id())?;
+    req.target=commit.id().hex();
+    tx.repo_mut().set_local_bookmark_target(RefName::new(&req.name),RefTarget::normal(commit.id().clone()));
+    tx.set_attribute(RECEIPT_ATTRIBUTE.to_owned(),serde_json::to_string(&req).map_err(io::Error::other)?);
+    let staged=tx.write(format!("conditional overlay publication {}",req.name)).await.map_err(io::Error::other)?;
+    let written=staged.leave_unpublished();
+    let new_op=written.operation().id().clone();
+    let old_op=base.operation().id().clone();
+    // Recheck under concrete operation-head lock. Neither the new commit nor
+    // its bookmark became visible when staged.write() created its operation.
+    let _guard=loader.op_heads_store().lock().await.map_err(io::Error::other)?;
+    let current=load_single(loader).await?;
+    check_expected(&current,&req)?;
+    loader.op_heads_store().update_op_heads(&[old_op],&new_op).await
+        .map_err(|e|error(format!("Operation-head write failed; outcome unknown, inspect ref-state: {e}")))?;
+    let heads=loader.op_heads_store().get_op_heads().await.map_err(io::Error::other)?;
+    if heads.as_slice()!=std::slice::from_ref(&new_op){
+        return Err(error("Overlay publication outcome ambiguous; inspect ref-state"));
+    }
+    let published=load_single(loader).await?;
+    let mut receipt=retry_at_head(&published,&req)?.ok_or_else(||error("Overlay publication outcome unknown: receipt absent"))?;
+    receipt.status="published";
+    // prepared (and thus its local lock) drops after durable staging remains
+    // untouched. This path does NOT assert operation/index power-loss safety.
     Ok(receipt)
 }
 

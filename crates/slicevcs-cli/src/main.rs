@@ -72,7 +72,10 @@ enum Command {
     MountPooledRevision { commit_id:String, mountpoint:std::path::PathBuf, #[arg(long,default_value_t=100_000)] max_commits:usize },
     /// Create private durable staging for a pooled base revision; no checkout.
     #[cfg(unix)]
-    OverlayInit { commit_id:String, directory:std::path::PathBuf },
+    OverlayInit { commit_id:String, directory:std::path::PathBuf, #[arg(long)] bookmark:Option<String> },
+    /// Publish bound staged regular-file changes as one conditional child commit and bookmark advance.
+    #[cfg(unix)]
+    OverlayPublish { directory:std::path::PathBuf, #[arg(long)] message:String, #[arg(long)] request_id:String },
     /// Stage a complete regular file locally (including new files in existing directories).
     #[cfg(unix)]
     OverlayPut { directory:std::path::PathBuf, path:String, source:std::path::PathBuf, #[arg(long)] executable:Option<bool> },
@@ -302,10 +305,26 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         #[cfg(unix)]
-        Command::OverlayInit { commit_id,directory } => {
+        Command::OverlayInit { commit_id,directory,bookmark } => {
             let repo=helper.workspace_loader()?.repo_path().to_path_buf();
             let options=helper.settings().merge_options().map_err(user_error)?;
-            pooled_overlay::init(&repo,&helper.cwd().join(directory),&commit_id,options).await.map_err(user_error)
+            pooled_overlay::init(&repo,&helper.cwd().join(directory),&commit_id,options,bookmark).await.map_err(user_error)
+        }
+        #[cfg(unix)]
+        Command::OverlayPublish { directory,message,request_id } => {
+            let repo=helper.workspace_loader()?.repo_path().to_path_buf();
+            let options=helper.settings().merge_options().map_err(user_error)?;
+            let overlay=pooled_overlay::Overlay::open(&repo,&helper.cwd().join(directory),options).await.map_err(user_error)?;
+            let prepared=overlay.prepare().await.map_err(user_error)?;
+            // All shared pool leases owned by this command have been dropped.
+            // The independent staging lock survives; now ordinary workspace
+            // load acquires the nonblocking exclusive pool writer admission.
+            let workspace=helper.load_workspace()?;
+            let result=ref_publication::publish_overlay(workspace.repo_loader(),&repo,prepared,message,request_id).await.map_err(user_error)?;
+            let mut writer=ui.stdout_formatter();
+            serde_json::to_writer(&mut writer,&result).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
+            Ok(())
         }
         #[cfg(unix)]
         Command::OverlayPut { directory,path,source,executable } => {
