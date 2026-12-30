@@ -17,6 +17,7 @@ p.add_argument("--binary", required=True, type=pathlib.Path)
 p.add_argument("--output", required=True, type=pathlib.Path)
 p.add_argument("--metadata", required=True, type=pathlib.Path)
 p.add_argument("--test-log", required=True, type=pathlib.Path)
+p.add_argument("--release-gate-log", required=True, type=pathlib.Path)
 a = p.parse_args()
 if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", a.version):
     raise SystemExit("invalid version")
@@ -28,6 +29,9 @@ if not a.binary.is_file() or not os.access(a.binary, os.X_OK):
     raise SystemExit("missing executable")
 if "FUSE_PASS:" not in a.test_log.read_text():
     raise SystemExit("real FUSE projection qualification missing")
+gate_text = a.release_gate_log.read_text()
+if "RELEASE_PACKAGE_RUNTIME_PASS" not in gate_text:
+    raise SystemExit("mounted release runtime qualification missing")
 if not pathlib.Path("Cargo.lock").is_file():
     raise SystemExit("locked dependencies required")
 def digest(path):
@@ -42,6 +46,10 @@ root.mkdir()
 shutil.copy2(a.binary, root / "slicevcs")
 for path in ("README.md", "LICENSE-MIT", "LICENSE-APACHE"):
     shutil.copyfile(path, root / path)
+release_notes = pathlib.Path("docs/releases") / ("v" + a.version + ".md")
+if not release_notes.is_file():
+    raise SystemExit("versioned release notes missing")
+shutil.copyfile(release_notes, root / "RELEASE-NOTES.md")
 licenses = root / "third-party"
 licenses.mkdir()
 meta = json.loads(a.metadata.read_text())
@@ -86,13 +94,16 @@ for label, files in (("jujutsu", ["../jj/LICENSE"]),
     for f in files:
         src = pathlib.Path(f)
         shutil.copyfile(src, dest / src.name)
-info = dict(version=a.version, commit=a.commit, cargo_lock_sha256=digest(pathlib.Path("Cargo.lock")),
+info = dict(version=a.version, commit=a.commit,
+            source_tree=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
+            runtime_qualification_sha256=digest(a.release_gate_log),
+            cargo_lock_sha256=digest(pathlib.Path("Cargo.lock")),
             binary_sha256=digest(root / "slicevcs"),
             jujutsu_revision=subprocess.check_output(["git","-C","../jj","rev-parse","HEAD"],text=True).strip(),
             slicefs_revision=subprocess.check_output(["git","-C","../slicefs","rev-parse","HEAD"],text=True).strip(),
             rustc=subprocess.check_output(["rustc","--version"],text=True).strip(),
             cargo=subprocess.check_output(["cargo","--version"],text=True).strip(),
-            platform="linux-x86_64-gnu", test="FUSE_PASS")
+            platform="linux-x86_64-gnu", test="RELEASE_PACKAGE_RUNTIME_PASS")
 (root / "BUILD-INFO.json").write_text(json.dumps(info, indent=2, sort_keys=True)+"\n")
 archive = output / (name + ".tar.gz")
 with tarfile.open(archive, "w:gz") as tar:
