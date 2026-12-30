@@ -26,6 +26,10 @@ struct RefRecord {
 struct Manifest {
     schema: u32, head: String, head_symbolic: Option<String>, objects: BTreeMap<String,ObjectRecord>,
     refs: Vec<RefRecord>, parent_first: Vec<String>,
+    // Optional additive baseline for schema-1 imports created by this version.
+    // Old manifests cannot distinguish the pre-import infrastructure head.
+    #[serde(default)]
+    initial_native_heads: Option<Vec<String>>,
 }
 fn record<'a>(objects:&'a BTreeMap<String,ObjectRecord>,id:&Oid)->Result<&'a ObjectRecord>{
     objects.get(id.as_str()).ok_or_else(||invalid(format!("missing object {}",id.as_str())).into())
@@ -219,7 +223,13 @@ pub(crate) async fn import(mirror:&Mirror,repo:Arc<ReadonlyRepo>,repo_path:&Path
     if refs!=mirror.refs()? || head!=mirror.head()? || head_symbolic!=mirror.head_symbolic()? || ids!=mirror.reachable_objects(&refs)?{
         return Err(invalid("source refs or object set changed during import").into())
     }
-    let manifest=Manifest{schema:1,head:head.as_str().into(),head_symbolic,objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect()};
+    // Record only the initial native infrastructure commits, before adding
+    // imported history to the published view. Needed to distinguish later
+    // anonymous native heads from the original empty workspace.
+    let initial_native_heads=repo.view().heads().iter().chain(repo.view().wc_commit_ids().values())
+        .map(|id|id.hex()).collect::<BTreeSet<_>>().into_iter().collect();
+    let manifest=Manifest{schema:1,head:head.as_str().into(),head_symbolic,objects,refs:mapped,parent_first:ordered.iter().map(|i|i.as_str().to_owned()).collect(),
+        initial_native_heads:Some(initial_native_heads)};
     let mut f=File::create(path.join("manifest.json"))?;
     serde_json::to_writer(&mut f,&manifest)?;f.write_all(b"\n")?;f.sync_all()?;
     File::open(&path)?.sync_all()?;
@@ -319,6 +329,215 @@ pub(crate) async fn verify(mirror:&Mirror,repo:&Arc<ReadonlyRepo>,repo_path:&Pat
     if path.join("INCOMPLETE").exists(){return Err(invalid("import did not finish qualification").into())}
     let manifest:Manifest=serde_json::from_reader(File::open(path.join("manifest.json"))?)?;
     verify_inner(mirror,repo,&path,&manifest).await
+}
+
+// Lossless export is deliberately limited to a completed, frozen Git import.
+// Raw Git metadata is never synthesized from native commit objects; doing
+// so would change original object IDs, signatures, or ordered ancestry.
+fn git_command(path: &Path) -> std::process::Command {
+    let mut command=crate::git_source::isolated_git();
+    command.arg("--no-replace-objects").arg("--git-dir").arg(path);
+    command
+}
+fn git_status(path:&Path,args:&[&str])->Result<()> {
+    let output=git_command(path).args(args).output()?;
+    if !output.status.success(){
+        return Err(invalid(format!("Git {} failed: {}",args[0],String::from_utf8_lossy(&output.stderr))).into());
+    }
+    Ok(())
+}
+struct ExportChild(std::process::Child);
+impl Drop for ExportChild {
+    fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+}
+// Stream each blob or raw metadata object into Git itself. No worktree,
+// temporary uncompressed blob, or in-memory object-sized allocation.
+async fn export_object(path:&Path,oid:&Oid,kind:&str,size:u64,
+    reader:&mut (dyn futures::AsyncRead+Unpin))->Result<()> {
+    use std::process::Stdio;
+    if !matches!(kind,"blob"|"tree"|"commit"|"tag"){return Err(invalid("unknown imported object kind").into());}
+    let mut child=ExportChild(git_command(path).args(["hash-object","-w","--stdin","-t",kind])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?);
+    let mut input=child.0.stdin.take().ok_or_else(||invalid("missing Git hash-object input"))?;
+    let mut buffer=[0u8;64*1024];
+    let mut remaining=size;
+    while remaining>0{
+        let n=remaining.min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..n]).await?;
+        input.write_all(&buffer[..n])?;
+        remaining-=n as u64;
+    }
+    if reader.read(&mut buffer[..1]).await?!=0{return Err(invalid("native object has trailing bytes").into());}
+    drop(input);
+    let mut stdout=child.0.stdout.take().ok_or_else(||invalid("missing Git hash-object output"))?;
+    let mut id=String::new();
+    stdout.by_ref().take(42).read_to_string(&mut id)?;
+    let mut extra=[0u8;1];
+    if stdout.read(&mut extra)?!=0{return Err(invalid("oversized Git object ID response").into());}
+    let status=child.0.wait()?;
+    if !status.success() || id!=format!("{}\n",oid.as_str()){
+        return Err(invalid(format!("Git object identity mismatch for {}",oid.as_str())).into());
+    }
+    Ok(())
+}
+
+fn ref_name(path:&Path,name:&str)->Result<()> {
+    if !name.starts_with("refs/"){return Err(invalid("expected full Git reference name").into());}
+    git_status(path,&["check-ref-format",name])
+}
+fn validate_export_refs(path:&Path,manifest:&Manifest)->Result<()> {
+    let mut names=BTreeSet::new();
+    let mut refs=BTreeMap::new();
+    for r in &manifest.refs{
+        ref_name(path,&r.name)?;
+        if !names.insert(&r.name){return Err(invalid("duplicate imported ref").into());}
+        let id=Oid::parse(&r.target)?;
+        if record(&manifest.objects,&id)?.kind!=r.kind{return Err(invalid("ref target kind mismatch").into());}
+        refs.insert(r.name.as_str(),r);
+    }
+    for r in &manifest.refs{
+        let mut current=r;
+        let mut seen=BTreeSet::new();
+        while let Some(next)=&current.symbolic_target{
+            if !seen.insert(current.name.as_str()){return Err(invalid("symbolic ref cycle").into());}
+            ref_name(path,next)?;
+            current=refs.get(next.as_str()).copied().ok_or_else(||invalid("symbolic target was not captured by import"))?;
+            if current.target!=r.target{return Err(invalid("symbolic ref resolved target mismatch").into());}
+        }
+    }
+    let head=Oid::parse(&manifest.head)?;
+    if record(&manifest.objects,&head)?.kind!="commit"{return Err(invalid("HEAD must be an imported commit").into());}
+    if let Some(name)=&manifest.head_symbolic{
+        ref_name(path,name)?;
+        if refs.get(name.as_str()).is_none_or(|r|r.target!=manifest.head){
+            return Err(invalid("HEAD symbolic target was not captured by import").into());
+        }
+    }
+    Ok(())
+}
+
+// Extra local native refs must never be silently truncated. New import
+// manifests record the initial native infrastructure commits, allowing a
+// strict check of currently visible anonymous native heads as well. Old
+// schema-1 imports lack this baseline; the required imported-only opt-in
+// and explicit reporting are retained for them, never an all-history claim.
+fn check_export_scope(repo:&Arc<ReadonlyRepo>,manifest:&Manifest)->Result<()> {
+    verify_native_refs(repo,manifest)?;
+    let expected_bookmarks:BTreeSet<_>=manifest.refs.iter().filter(|r|r.native_kind.as_deref()==Some("bookmark"))
+        .filter_map(|r|r.native_name.as_deref()).collect();
+    let expected_tags:BTreeSet<_>=manifest.refs.iter().filter(|r|r.native_kind.as_deref()==Some("tag"))
+        .filter_map(|r|r.native_name.as_deref()).collect();
+    let extra_bookmarks:Vec<_>=repo.view().local_bookmarks().filter(|(name,_)|!expected_bookmarks.contains(name.as_str()))
+        .map(|(name,_)|name.as_str()).collect();
+    let extra_tags:Vec<_>=repo.view().local_tags().filter(|(name,_)|!expected_tags.contains(name.as_str()))
+        .map(|(name,_)|name.as_str()).collect();
+    if !extra_bookmarks.is_empty() || !extra_tags.is_empty(){
+        return Err(invalid(format!("Native-only local refs cannot be exported: bookmarks={extra_bookmarks:?} tags={extra_tags:?}")).into());
+    }
+    let imported:BTreeSet<_>=manifest.objects.values().filter(|r|r.kind=="commit")
+        .map(commit_id).collect::<Result<Vec<_>>>()?.into_iter().map(|id|id.hex()).collect();
+    let mut nonimported:BTreeSet<_>=repo.view().heads().iter().map(|id|id.hex())
+        .filter(|id|!imported.contains(id)).collect();
+    let native_head_count=nonimported.len();
+    let baseline_recorded=manifest.initial_native_heads.is_some();
+    if let Some(initial)=&manifest.initial_native_heads{
+        for id in initial{
+            let value=CommitId::try_from_hex(id).filter(|value|value.hex()==*id && value.as_bytes().len()==repo.store().commit_id_length())
+                .ok_or_else(||invalid("invalid initial native head ID in import manifest"))?;
+            nonimported.remove(&value.hex());
+        }
+        if !nonimported.is_empty(){
+            let preview:Vec<_>=nonimported.iter().take(32).collect();
+            return Err(invalid(format!("Native-only published heads cannot be exported: count={} IDs={preview:?}",nonimported.len())).into());
+        }
+    }
+    let preview:Vec<_>=nonimported.iter().take(32).collect();
+    println!("EXPORT_SCOPE: imported_history_only=true imported_commits={} recorded_git_refs={} native_nonimported_heads={} initial_baseline_recorded={} unclassified_native_heads={} unclassified_ids={preview:?} native_workspaces={} native_remote_bookmarks={} native_remote_tags={} uncommitted_worktree=excluded_uninspected",
+        imported.len(),manifest.refs.len(),native_head_count,baseline_recorded,nonimported.len(),repo.view().wc_commit_ids().len(),
+        repo.view().all_remote_bookmarks().count(),repo.view().all_remote_tags().count());
+    Ok(())
+}
+
+/// Reconstruct the exact object IDs and recorded ref topology of a completed
+/// imported SHA-1 mirror. The current native ref mappings must still match
+/// that frozen import; arbitrary native commits have no original Git ID.
+pub(crate) async fn export(repo:&Arc<ReadonlyRepo>,repo_path:&Path,destination:&Path)->Result<()> {
+    let start=Instant::now();
+    let path=repo_path.join("store").join(STORE_DIR);
+    // Missing/corrupt marker metadata must not be treated as successful import.
+    match fs::symlink_metadata(path.join("INCOMPLETE")){
+        Ok(_)=>return Err(invalid("import did not finish qualification").into()),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e.into()),
+    }
+    let manifest:Manifest=serde_json::from_reader(File::open(path.join("manifest.json"))?)?;
+    if manifest.schema!=1{return Err(invalid("unknown import manifest version").into());}
+    check_export_scope(repo,&manifest)?;
+    // Validate the bounded original metadata stream before creating output.
+    let mut raw=File::open(path.join("metadata.bin"))?;
+    let metadata_len=raw.metadata()?.len();
+    if metadata_len>MAX_METADATA{return Err(invalid("metadata budget exceeded").into());}
+    let mut offset=0u64;
+    for (name,r) in &manifest.objects{
+        Oid::parse(name)?;
+        if r.kind=="blob"{
+            file_id(r)?;
+            if r.raw_offset.is_some(){return Err(invalid("blob unexpectedly has raw metadata").into());}
+        }else{
+            if !matches!(r.kind.as_str(),"tree"|"commit"|"tag") || r.raw_offset!=Some(offset){
+                return Err(invalid("invalid raw metadata record").into());
+            }
+            offset=offset.checked_add(r.size).ok_or_else(||invalid("metadata length overflow"))?;
+            if offset>metadata_len{return Err(invalid("truncated metadata stream").into());}
+        }
+    }
+    if offset!=metadata_len{return Err(invalid("trailing metadata bytes").into());}
+    // Reserve a never-existing destination. A partial export is explicitly
+    // marked; no existing repository or directory may ever be overwritten.
+    fs::create_dir(destination)?;
+    let incomplete=destination.join("EXPORT_INCOMPLETE");
+    File::create(&incomplete)?.sync_all()?;
+    File::open(destination)?.sync_all()?;
+    let output=crate::git_source::isolated_git().args(["init","--bare","--object-format=sha1","--template="])
+        .arg(destination).output()?;
+    if !output.status.success(){return Err(invalid(format!("Git init failed: {}",String::from_utf8_lossy(&output.stderr))).into());}
+    validate_export_refs(destination,&manifest)?;
+    let store=repo.store();
+    let mut total=0u64;
+    for (id,record) in &manifest.objects{
+        let oid=Oid::parse(id)?;
+        if record.kind=="blob"{
+            let mut reader=store.read_file(RepoPath::root(),&file_id(record)?).await?;
+            export_object(destination,&oid,"blob",record.size,&mut reader).await?;
+        }else{
+            raw.seek(SeekFrom::Start(record.raw_offset.ok_or_else(||invalid("metadata offset absent"))?))?;
+            let mut reader=AllowStdIo::new((&mut raw).take(record.size));
+            export_object(destination,&oid,&record.kind,record.size,&mut reader).await?;
+        }
+        total=total.checked_add(record.size).ok_or_else(||invalid("object byte count overflow"))?;
+    }
+    // All objects exist before any ref is installed. First write direct
+    // refs, then symbolic names, then the imported HEAD. No dereferencing
+    // of a symbolic destination can overwrite another reference.
+    for r in &manifest.refs{
+        if r.symbolic_target.is_none(){git_status(destination,&["update-ref","--no-deref",&r.name,&r.target])?;}
+    }
+    for r in &manifest.refs{
+        if let Some(target)=&r.symbolic_target{git_status(destination,&["symbolic-ref",&r.name,target])?;}
+    }
+    match &manifest.head_symbolic{
+        Some(target)=>git_status(destination,&["symbolic-ref","HEAD",target])?,
+        None=>git_status(destination,&["update-ref","--no-deref","HEAD",&manifest.head])?,
+    }
+    // Reopen the reconstructed mirror with independent Git reads, fsck and
+    // the original importer verifier: all OIDs, ordered parent DAG, refs,
+    // raw metadata, native tree modes/gitlinks and every blob byte.
+    let mirror=Mirror::open(destination)?;
+    verify_inner(&mirror,repo,&path,&manifest).await?;
+    fs::remove_file(incomplete)?;
+    File::open(destination)?.sync_all()?;
+    println!("EXPORT_COMPLETE: objects={} refs={} raw_bytes={} elapsed_seconds={:.6}",manifest.objects.len(),manifest.refs.len(),total,start.elapsed().as_secs_f64());
+    Ok(())
 }
 
 #[cfg(test)]
