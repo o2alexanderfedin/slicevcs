@@ -74,11 +74,11 @@ impl Projection{
         // metadata or path-matching semantics change; stored ID fences reuse.
         // Versioned canonical binary encoding of normalized explicit rules,
         // independent of serde representation and user argument order.
-        let mut bytes=b"SliceVCS Git projection v1\0".to_vec();
+        let mut bytes=b"SliceVCS Git projection\0".to_vec();
         match self{
-            Self::Full=>bytes.push(0),
+            Self::Full=>bytes.extend_from_slice(b"full-v1\0"),
             Self::Source{filter}=>{
-                bytes.push(1);bytes.extend_from_slice(&filter.max_file_bytes.to_be_bytes());bytes.push(u8::from(filter.keep_messages));
+                bytes.extend_from_slice(b"source-v1\0");bytes.extend_from_slice(&filter.max_file_bytes.to_be_bytes());bytes.push(u8::from(filter.keep_messages));
                 for rules in [&filter.includes,&filter.excludes]{
                     bytes.extend_from_slice(&(rules.len() as u64).to_be_bytes());
                     for rule in rules{

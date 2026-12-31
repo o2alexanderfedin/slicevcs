@@ -46,6 +46,28 @@ def put(path,content):
     p=pathlib.Path(path);p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(content)
 def config(dest,options):
     return json.loads(call("mirror","configure",str(dest),"--bookmark","main","--mode","source",*options).stdout)
+# Independently observe actual private-stage Git hash-object input; never
+# publish the audit shim outside this synthetic fixture. It forwards the
+# exact bytes to real Git and audits the private alternate file, if any.
+audit_shim=root/"audit-shim";audit_shim.mkdir()
+audit_script=audit_shim/"git"
+audit_script.write_text("""#!/usr/bin/env python3
+import json,os,pathlib,subprocess,sys
+args=sys.argv[1:];real=os.environ["REAL_GIT"]
+if "hash-object" in args and "--git-dir" in args:
+    stage=pathlib.Path(args[args.index("--git-dir")+1])
+    if stage.name=="stage.git":
+        raw=sys.stdin.buffer.read();kind=args[args.index("-t")+1]
+        oid=subprocess.run([real,"hash-object","-t",kind,"--stdin"],input=raw,check=True,capture_output=True).stdout.decode().strip()
+        alt=stage/"objects/info/alternates"
+        with open(os.environ["AUDIT_FILE"],"a") as f:
+            f.write(json.dumps({"oid":oid,"alternate":alt.read_text().strip() if alt.exists() else None})+"\\n")
+        sys.exit(subprocess.run([real,*args],input=raw).returncode)
+os.execv(real,[real,*args])
+""");audit_script.chmod(0o700)
+audit_path=root/"stage-audit.jsonl"
+audit_env=os.environ.copy();audit_env.update(PATH=str(audit_shim)+os.pathsep+audit_env["PATH"],REAL_GIT=realgit,AUDIT_FILE=str(audit_path))
+def audit_rows():return [json.loads(line) for line in audit_path.read_text().splitlines()]
 rules=["--include","src","--include","tools","--include","build","--include","Makefile","--exclude","tools/shared/skip.txt","--exclude","tools/excluded","--max-file-bytes","128"]
 assert call("mirror","configure",str(source),"--bookmark","main","--mode","source",check=False).returncode!=0
 assert call("mirror","configure",str(source),"--bookmark","main","--mode","source","--include","src/*",check=False).returncode!=0
@@ -90,7 +112,7 @@ assert git(full,"cat-file","-e",oid(private)).returncode==0
 assert call("mirror","configure",str(full),"--bookmark","main","--mode","source",*rules,check=False).returncode!=0
 full_snapshot=inv(full)
 cfg=config(source,rules);assert cfg["projection"]["mode"]=="source";pid=cfg["projection_id"]
-r=worker();assert r["state"]=="synced" and r["native_head"]==M,r
+r=worker(env=audit_env);assert r["state"]=="synced" and r["native_head"]==M,r
 GS=ref(source);assert GS!=GF
 mp=mmap(source);ids=mp["commits"];assert mp["projection"]["mode"]=="source" and mp["projection_id"]==pid
 expected={"src/main.c","Makefile","build/build.sh","src/shared/same.txt","src/shared/skip.txt","tools/shared/same.txt"}
@@ -114,6 +136,7 @@ assert any(len(v)>1 for v in group.values()),group
 disallowed=[oid(x) for x in [private,binary_blob,env,marker,large,other,symlink_target]]
 for blob in disallowed:assert git(full,"cat-file","-e",blob).returncode==0,blob
 assert_absent(source,disallowed)
+rows=audit_rows();assert rows and all(row["alternate"] is None and row["oid"] not in disallowed for row in rows),rows
 assert inv(full)==full_snapshot
 git(source,"fsck","--full","--strict","--no-dangling")
 clone=root/"clone";subprocess.run([realgit,"clone","-q",str(source),str(clone)],check=True)
@@ -126,7 +149,9 @@ assert worker()["state"]=="synced"
 put("src/main.c",b"int main(void){return 3;}\n")
 N=native_commit("incremental")
 call("bookmark","set","main","-r",N)
-r=worker();assert r["state"]=="synced" and r["counts"]["files_written"]==1 and r["counts"]["cache_hits"]>0,r
+audit_path.unlink()
+r=worker(env=audit_env);assert r["state"]=="synced" and r["counts"]["files_written"]==1 and r["counts"]["cache_hits"]>0,r
+rows=audit_rows();assert rows and all(row["alternate"]==str(source/"objects") and row["oid"] not in disallowed for row in rows),rows
 GN=ref(source);assert git(source,"rev-parse","main^").stdout.decode().strip()==GS
 assert_absent(source,disallowed)
 # Same filter in a separate new bare destination yields byte-identical commit

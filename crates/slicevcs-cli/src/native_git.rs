@@ -967,22 +967,25 @@ mod tests{
             let backend=SliceBackend::init(&source,false).unwrap();
             let allowed=backend.write_file(RepoPath::root(),&mut Cursor::new(b"retained text\n".to_vec())).await.unwrap();
             let denied=backend.write_file(RepoPath::root(),&mut Cursor::new(b"secret denied data".to_vec())).await.unwrap();
+            let oversize=backend.write_file(RepoPath::root(),&mut Cursor::new(vec![b'x';512])).await.unwrap();
             let tree=Tree::from_sorted_entries(vec![
                 (RepoPathComponentBuf::new("allowed.c".to_owned()).unwrap(),TreeValue::File{id:allowed.clone(),executable:false,copy_id:CopyId::placeholder()}),
-                (RepoPathComponentBuf::new("denied.bin".to_owned()).unwrap(),TreeValue::File{id:denied.clone(),executable:false,copy_id:CopyId::placeholder()})
+                (RepoPathComponentBuf::new("denied.bin".to_owned()).unwrap(),TreeValue::File{id:denied.clone(),executable:false,copy_id:CopyId::placeholder()}),
+                (RepoPathComponentBuf::new("oversize.txt".to_owned()).unwrap(),TreeValue::File{id:oversize.clone(),executable:false,copy_id:CopyId::placeholder()})
             ]);
             let id=backend.write_tree(RepoPath::root(),&tree).await.unwrap();
             let store=Store::new(Box::new(backend),Signer::new(None,Vec::new()),MergeOptions{hunk_level:FileMergeHunkLevel::Line,same_change:SameChange::Accept});
             let stage=temp.path().join("stage.git");
             let mut c=isolated_git();c.args(["init","--bare","--object-format=sha1","--template="]).arg(&stage);checked(c).unwrap();
-            let projection=Projection::source(vec!["allowed.c".into()],vec![],128,false).unwrap();
+            let projection=Projection::source(vec!["allowed.c".into(),"oversize.txt".into()],vec![],128,false).unwrap();
             let filter=projection.filter().unwrap().clone();let mut map=Map::empty(source,"main".into(),projection.clone());
             let _=crate::backend::take_file_read_trace();
             let mut convert=Converter{store:&store,path:&stage,map:&mut map,original:None,imported_trees:BTreeSet::new(),
                 counts:Counts::default(),remaining:None,scan_remaining:None,projection_id:projection.fingerprint()};
             let (_,nonempty)=convert.source_tree(&id,"",0,&filter).await.unwrap();assert!(nonempty);
             let reads=crate::backend::take_file_read_trace();assert_eq!(reads,vec![allowed.hex()]);
-            assert!(!reads.contains(&denied.hex()));assert_eq!(convert.counts.files_written,1);
+            assert!(!reads.contains(&denied.hex()));assert!(!reads.contains(&oversize.hex()));assert_eq!(convert.counts.files_written,1);
+            assert_eq!(convert.map.skipped_files.get(&oversize.hex()).map(String::as_str),Some("oversize"));
         });
     }
     #[test]
