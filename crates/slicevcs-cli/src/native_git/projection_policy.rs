@@ -63,7 +63,6 @@ impl Projection{
         Ok(())
     }
     pub(crate) fn filter(&self)->Option<&SourceFilter>{match self{Self::Full=>None,Self::Source{filter}=>Some(filter)}}
-    pub(crate) fn mode(&self)->&'static str{match self{Self::Full=>"full",Self::Source{..}=>"source"}}
     // An absent recorded ID is grandfathered only for the pre-filter full
     // projection. Never infer a source projection's prior semantic version.
     pub(crate) fn matches_recorded_id(&self,recorded:Option<&str>)->bool{
