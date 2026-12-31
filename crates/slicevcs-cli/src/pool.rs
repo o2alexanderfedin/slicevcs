@@ -167,6 +167,30 @@ fn load_mode(store: &Path, admission:Admission) -> io::Result<OpenPool> {
 }
 
 
+// Read-only source identity for the *independent hardlink pin* only. Pool
+// membership/marker are immutable in supported GC-disabled mode; the caller
+// revalidates after pin capture. Never use this as an admission substitute
+// for direct source-front reads/writes. No pool lease is acquired.
+#[cfg(unix)]
+pub(crate) fn mirror_pin_source(store:&Path)->io::Result<PathBuf>{
+    directory(store)?;
+    let actual=store.canonicalize()?;
+    let link:Link=read_json(&store.join(LINK))?;
+    if link.version!=1||!id_ok(&link.pool_id)||!id_ok(&link.repo_id)||link.store!=actual||!link.pool.is_absolute(){
+        return Err(invalid("invalid or relocated pool member"));
+    }
+    check_layout(&link.pool,&actual)?;absent(&actual.join(CHUNKS))?;
+    directory(&link.pool)?;
+    if link.pool.canonicalize()?!=link.pool{return Err(invalid("pool relocated or redirected"));}
+    if read_pool(&link.pool)?.id!=link.pool_id||
+        read_json::<Link>(&link.pool.join(MEMBERS).join(&link.repo_id))?!=link{
+        return Err(invalid("pin pool membership changed"));
+    }
+    let chunks=link.pool.join(CHUNKS);directory(&chunks)?;
+    if chunks.canonicalize()?!=chunks{return Err(invalid("pool depot redirected"));}
+    Ok(chunks)
+}
+
 // The pinned SharedDir constructor creates absent components, and each read
 // opens lock-<space> with create=true. Check them *under the pool lease* before
 // invoking it, so an incomplete layout is refused rather than silently repaired.

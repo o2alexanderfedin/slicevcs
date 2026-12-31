@@ -1,4 +1,4 @@
-//! Local-only first tranche of the default-enabled mirror. This never chooses
+//! Local-only default-enabled mirror and qualification primitives. This never chooses
 //! a destination, contacts a remote, snapshots a workspace, or rewrites refs.
 use crate::{backend::SliceBackend, git_import::OriginalHistory, git_source::{Oid, isolated_git}};
 use futures::{AsyncRead, AsyncReadExt, io::Cursor};
@@ -700,6 +700,39 @@ fn record_synced(repo_path:&Path,p:&Policy,operation:String,native_head:String,o
     let owner=repo_path.canonicalize()?;
     let i=Intent::new(owner,p,operation,Some(native_head),"synced",Some(oid.to_owned()))?;
     if outbox_at(repo_path)?.as_ref()!=Some(&i){durable_json(&repo_path.join(OUTBOX),&i)?;}
+    Ok(())
+}
+
+// Experimental read-only qualification entry point for #76. It is not a
+// sender and never accesses a configured mirror destination. Pin a specific
+// selected published operation/ref, revalidate after inventory capture, then
+// stream only the selected regular file while retaining the private pack pin.
+#[cfg(unix)]
+pub(crate) async fn read_pinned(repo_path:&Path,bookmark:&str,expected_operation:&str,expected_head:&str,path:&str,
+    merge_options:jj_core::files::MergeOptions,writer:&mut impl Write)->Result<()>{
+    use jj_core::signing::Signer;
+    crate::ref_publication::check_name(bookmark)?;
+    if !hex_len(expected_operation,128)||!hex_len(expected_head,128){return Err(invalid("expected exact operation and native commit IDs").into());}
+    let expected=(expected_operation.to_owned(),Some(expected_head.to_owned()));
+    if published_target(repo_path,bookmark).await?!=expected{return Err(invalid("selected published operation or bookmark changed").into());}
+    let backend=SliceBackend::load_mirror_pinned(&repo_path.join("store"))?;
+    let store=Store::new(Box::new(backend),Signer::new(None,Vec::new()),merge_options);
+    if published_target(repo_path,bookmark).await?!=expected{return Err(invalid("selected operation changed during pack pin; retry").into());}
+    let id=CommitId::try_from_hex(expected_head).ok_or_else(||invalid("invalid native commit id"))?;
+    let commit=store.backend().read_commit(&id).await?;
+    check_hash(&id,&commit)?;
+    let tree=commit.root_tree.as_resolved().cloned().ok_or_else(||invalid("conflicted tree cannot be pinned"))?;
+    let view=crate::projection::Projection::fixed(store.clone(),tree.clone())?;
+    let name=RepoPath::from_internal_string(path)?;
+    let TreeValue::File{id,..}=view.value(&tree,name).await? else{return Err(invalid("pinned read requires a regular file").into());};
+    let mut stream=store.backend().read_file(name,&id).await?;
+    let mut data=vec![0;64*1024];
+    loop {
+        let read=stream.read(&mut data).await?;
+        if read==0{break;}
+        writer.write_all(&data[..read])?;
+    }
+    writer.flush()?;
     Ok(())
 }
 

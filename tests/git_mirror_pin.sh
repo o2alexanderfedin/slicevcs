@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Actual pinned payload stream, stalled by a full pipe, while native commit
+# and bookmark publication proceed. No FUSE, remote, or live user data.
+set -euo pipefail
+: "${BIN:?exact slicevcs binary}" "${WORKROOT:?isolated scratch}"
+base="$WORKROOT/git-mirror-pin-${PACKED_TREES:-0}"
+mkdir -p "$base/config"
+export JJ_USER=SliceVCS-Test JJ_EMAIL=test@example.invalid JJ_CONFIG_DIR="$base/config"
+mode=()
+if [[ "${PACKED_TREES:-0}" == 1 ]]; then mode+=(--packed-trees); fi
+for pooled in 0 1; do
+  root="$base/$pooled"
+  mkdir -p "$root/native"
+  flags=()
+  if [[ "$pooled" == 1 ]]; then
+    "$BIN" pool-init "$root/pool"
+    flags=(--pool "$root/pool")
+  fi
+  cd "$root/native"
+  "$BIN" init-slice "${mode[@]}" "${flags[@]}"
+  python3 - "$BIN" "$root" "$pooled" <<'PY'
+import json,os,pathlib,select,subprocess,sys
+binary,root,pooled=sys.argv[1:]
+root=pathlib.Path(root)
+active=(root/"pool" if pooled=="1" else pathlib.Path(".jj/repo/store"))/".slicevcs-mirror-pack-pin-v1/active"
+a=bytes(range(256))*8192
+b=bytes(reversed(range(256)))*8192
+target=pathlib.Path("payload")
+def call(*args):
+    return subprocess.run([binary,*args],check=True,capture_output=True,timeout=15).stdout
+def state():
+    return json.loads(call("ref-state","main"))
+def put(data,label):
+    target.write_bytes(data)
+    call("commit","-m",label)
+    nid=call("log","-r","@-","--no-graph","-T","commit_id").decode()
+    return nid
+def launch(s):
+    proc=subprocess.Popen([binary,"mirror","pin-read","--bookmark","main","--expected-operation",s["operation"],"--expected-head",s["head"],"payload"],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    ready,_,_=select.select([proc.stdout],[],[],15)
+    assert ready, "pinned stream did not arrive"
+    first=os.read(proc.stdout.fileno(),1)
+    assert first, (proc.poll(),proc.stderr.read().decode())
+    assert active.is_dir(),"private pin disappeared before payload was streamed"
+    return proc,first
+A=put(a,"A")
+call("bookmark","create","main","-r",A)
+s=state()
+assert s["head"]==A
+proc,first=launch(s)
+try:
+    # Reader is still alive: remaining payload exceeds pipe capacity.
+    assert proc.poll() is None
+    # One pin per local depot. Another read cannot silently acquire a second.
+    dup=subprocess.run([binary,"mirror","pin-read","--bookmark","main","--expected-operation",s["operation"],"--expected-head",s["head"],"payload"],capture_output=True,timeout=15)
+    assert dup.returncode!=0 and b"already active" in dup.stderr,dup.stderr
+    # Actual independent writer and published bookmark advance, not a mocked lock.
+    B=put(b,"B")
+    call("bookmark","set","main","-r",B)
+    now=state()
+    assert now["head"]==B and now["operation"]!=s["operation"]
+    assert proc.poll() is None,"reader not stalled during native publication"
+    rest,err=proc.communicate(timeout=15)
+    assert proc.returncode==0,(proc.returncode,err)
+    assert first+rest==a,"old immutable payload corrupted or switched to new head"
+finally:
+    if proc.poll() is None:proc.kill();proc.wait(timeout=10)
+assert not active.exists(),"cleanly finished pin not removed"
+# Kill a live read after pin capture to exercise process-crash owned cleanup.
+proc,first=launch(now)
+proc.kill();proc.wait(timeout=10)
+assert active.exists(),"expected abrupt process exit to leave owned scratch"
+out=call("mirror","pin-read","--bookmark","main","--expected-operation",now["operation"],"--expected-head",now["head"],"payload")
+assert out==b,"recovered pin must read exact current payload"
+assert not active.exists()
+old=subprocess.run([binary,"mirror","pin-read","--bookmark","main","--expected-operation",s["operation"],"--expected-head",s["head"],"payload"],capture_output=True,timeout=15)
+assert old.returncode!=0 and not old.stdout,"stale operation unexpectedly read"
+assert state()==now,"pin read modified the native operation"
+print("GIT_MIRROR_PIN_PASS pooled="+pooled)
+PY
+done

@@ -9,6 +9,7 @@ mod pool;
 mod git_source;
 mod git_import;
 mod native_git;
+mod pack_pin;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
@@ -108,6 +109,9 @@ enum MirrorCommand {
     Observe,
     /// Show the eligible local intent; stale policy generations are never eligible.
     Outbox,
+    /// Experimental immutable local payload pin read (no Git effects; qualification only).
+    #[cfg(unix)]
+    PinRead { #[arg(long)] bookmark:String, #[arg(long)] expected_operation:String, #[arg(long)] expected_head:String, path:String },
     /// Poll published operations without opening a native backend or performing Git writes.
     Watch { #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long)] observations:Option<u64> },
 }
@@ -172,6 +176,15 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         Command::Mirror { command } => {
+            #[cfg(unix)]
+            if let MirrorCommand::PinRead{bookmark,expected_operation,expected_head,path}=&command {
+                if !helper.is_at_head_operation(){return Err(user_error("Pinned mirror read requires current published operation"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let options=helper.settings().merge_options().map_err(user_error)?;
+                let mut writer=ui.stdout_formatter();
+                native_git::read_pinned(&repo_path,bookmark,expected_operation,expected_head,path,options,&mut writer).await.map_err(user_error)?;
+                return Ok(());
+            }
             // Observer avoids workspace loading entirely: generic loading can
             // rebuild an index or refuse a concurrent native pool writer.
             if matches!(&command,MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}) {
@@ -218,6 +231,8 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 MirrorCommand::Enable=>serde_json::to_value(native_git::set_enabled(repo_path,true).map_err(user_error)?),
                 MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),
                 MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}=>unreachable!(),
+                #[cfg(unix)]
+                MirrorCommand::PinRead{..}=>unreachable!(),
             }.map_err(user_error)?;
             let mut writer=ui.stdout_formatter();
             serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
