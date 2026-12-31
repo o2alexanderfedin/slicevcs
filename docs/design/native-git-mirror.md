@@ -14,7 +14,7 @@ slicevcs mirror disable # explicit opt-out
 slicevcs mirror enable
 ```
 
-The path must be a local, new directory (or this command's own existing mirror of the same root and bookmark) **outside** the native workspace/control directory. Configuration does not create or sync the mirror. A configured but disabled root remains inert. The selected local bookmark must point at a non-working-copy commit in one published operation; conflicted/absent refs, the synthetic JJ root and unresolved commit trees are rejected. Nothing snapshots local dirt or follows unrelated native heads. No Git transport or remote credentials are accepted. Standard Git clients can clone the resulting local bare repository.
+An explicitly configured policy is bound to the canonical native root and Unix directory device/inode. Copy, relocation, replacement inode or legacy unbound policy is `needs_reconfigure`, inert until explicit configure; no automatic inheritance or migration. The path must be a local, new directory (or this command's own existing mirror of the same root and bookmark) **outside** the native workspace/control directory. Configuration does not create or sync the mirror. A configured but disabled root remains inert. The selected local bookmark must point at a non-working-copy commit in one published operation; conflicted/absent refs, the synthetic JJ root and unresolved commit trees are rejected. Nothing snapshots local dirt or follows unrelated native heads. No Git transport or remote credentials are accepted. Standard Git clients can clone the resulting local bare repository.
 
 ## Projection v1
 

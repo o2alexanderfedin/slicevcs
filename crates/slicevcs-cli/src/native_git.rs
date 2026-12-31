@@ -36,6 +36,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct RootBinding{
+    path:PathBuf,device:Option<u64>,inode:Option<u64>,
+}
+fn root_binding(repo_path:&Path)->Result<RootBinding>{
+    let path=repo_path.canonicalize()?;
+    let m=fs::symlink_metadata(&path)?;
+    if !m.is_dir(){return Err(invalid("invalid native mirror root directory").into());}
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(RootBinding{path,device:Some(m.dev()),inode:Some(m.ino())})
+    }
+    #[cfg(not(unix))]
+    {Ok(RootBinding{path,device:None,inode:None})}
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -45,10 +62,12 @@ struct Policy {
     enabled: bool,
     destination: Option<PathBuf>,
     bookmark: Option<String>,
+    #[serde(default)]
+    binding: Option<RootBinding>,
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None }
+        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None }
     }
 }
 impl Policy {
@@ -60,14 +79,20 @@ impl Policy {
             if !path.is_absolute() { return Err(invalid("mirror destination is not absolute").into()); }
         }
         if let Some(bookmark) = &self.bookmark { crate::ref_publication::check_name(bookmark)?; }
+        if let Some(binding)=&self.binding{
+            if self.destination.is_none()||!binding.path.is_absolute()||binding.device.is_some()!=binding.inode.is_some(){
+                return Err(invalid("invalid mirror root authorization binding").into());
+            }
+        }
         Ok(())
     }
     fn advance(&mut self)->Result<()> {
         self.generation=self.generation.checked_add(1).ok_or_else(||invalid("mirror policy generation exhausted"))?;
         Ok(())
     }
+    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()}
     fn state(&self) -> &'static str {
-        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else { "configured" }
+        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none(){"needs_reconfigure"}else { "configured" }
     }
 }
 
@@ -120,8 +145,15 @@ fn lock(repo_path: &Path) -> Result<File> {
     Ok(f)
 }
 fn load_policy(repo_path:&Path)->Result<Policy>{
-    let p=read_json::<Policy>(&repo_path.join(POLICY))?.unwrap_or_default();
+    let mut p=read_json::<Policy>(&repo_path.join(POLICY))?.unwrap_or_default();
     p.validate()?;
+    // Never adopt authorization copied from a different repository, restored
+    // into a replacement inode, or from an older unbound schema. Keep path
+    // visible for review but clear eligibility in memory only. Explicit
+    // configure is the sole way to bind to the current native root.
+    if let Some(binding)=&p.binding{
+        if binding!=&root_binding(repo_path)?{p.binding=None;}
+    }
     Ok(p)
 }
 pub(crate) fn status(repo_path:&Path)->Result<Status>{Ok(load_policy(repo_path)?.into())}
@@ -134,7 +166,8 @@ pub(crate) fn set_enabled(repo_path:&Path,enabled:bool)->Result<Status>{
 pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String)->Result<Status>{
     crate::ref_publication::check_name(&bookmark)?;
     let _guard=lock(repo_path)?;
-    let owner=repo_path.canonicalize()?;
+    let binding=root_binding(repo_path)?;
+    let owner=binding.path.clone();
     let root=workspace_root.canonicalize()?;
     let parent=path.parent().ok_or_else(||invalid("mirror must have existing parent directory"))?.canonicalize()?;
     let name=path.file_name().ok_or_else(||invalid("missing mirror directory name"))?;
@@ -155,10 +188,11 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     }
     validate_ref_name(&bookmark)?;
     let mut p=load_policy(repo_path)?;
-    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) {
+    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding) {
         p.advance()?;
         p.destination=Some(destination);
         p.bookmark=Some(bookmark);
+        p.binding=Some(binding);
         durable_json(&repo_path.join(POLICY),&p)?;
     }
     Ok(p.into())
@@ -504,10 +538,10 @@ async fn load_single(loader:&RepoLoader)->Result<Arc<ReadonlyRepo>>{
 pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>{
     // The absent policy is enabled but inert: do not even create a lock file.
     let initial=load_policy(repo_path)?;
-    if !initial.enabled || initial.destination.is_none(){return Ok(inert(&initial));}
+    if !initial.active(){return Ok(inert(&initial));}
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
-    if !p.enabled || p.destination.is_none(){return Ok(inert(&p));}
+    if !p.active(){return Ok(inert(&p));}
     let destination=p.destination.as_deref().ok_or_else(||invalid("missing local destination"))?;
     let bookmark=p.bookmark.as_deref().ok_or_else(||invalid("missing selected bookmark"))?;
     validate_ref_name(bookmark)?;
@@ -608,7 +642,7 @@ impl Intent {
         Ok(())
     }
     fn authorized(&self,owner:&Path,p:&Policy)->bool{
-        p.enabled && self.owner==owner && self.generation==p.generation &&
+        p.active() && self.owner==owner && self.generation==p.generation &&
         Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref()
     }
 }
@@ -624,7 +658,7 @@ fn outbox_at(repo_path:&Path)->Result<Option<Intent>>{
     Ok(value)
 }
 fn observation(p:&Policy,owner:&Path,i:Option<Intent>)->Observation{
-    let state=if !p.enabled || p.destination.is_none(){p.state().to_owned()}
+    let state=if !p.active(){p.state().to_owned()}
         else if let Some(i)=&i {if i.authorized(owner,p){i.state.clone()}else{"superseded".to_owned()}}
         else{"unobserved".to_owned()};
     Observation{state,generation:p.generation,intent:i.filter(|i|i.authorized(owner,p)),sender_supported:false}
@@ -690,10 +724,10 @@ pub(crate) async fn observe(repo_path:&Path)->Result<Observation>{
     let initial=load_policy(repo_path)?;
     let owner=repo_path.canonicalize()?;
     // No lock, outbox, operation read or destination access for inert policy.
-    if !initial.enabled||initial.destination.is_none(){return Ok(observation(&initial,&owner,None));}
+    if !initial.active(){return Ok(observation(&initial,&owner,None));}
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
-    if !p.enabled||p.destination.is_none(){return Ok(observation(&p,&owner,None));}
+    if !p.active(){return Ok(observation(&p,&owner,None));}
     let old=outbox_at(repo_path)?;
     let (operation,head)=published_target(repo_path,p.bookmark.as_deref().ok_or_else(||invalid("missing bookmark"))?).await?;
     // Unchanged head across unrelated operations preserves successful receipt
@@ -763,7 +797,17 @@ mod tests{
         p.enabled=false;assert_eq!(p.state(),"disabled");
         p.destination=Some(PathBuf::from("/disposable"));p.bookmark=Some("main".into());
         assert_eq!(p.state(),"disabled");assert!(p.validate().is_ok());
-        p.enabled=true;assert_eq!(p.state(),"configured");
+        p.enabled=true;assert_eq!(p.state(),"needs_reconfigure");assert!(!p.active());
+        p.binding=Some(RootBinding{path:PathBuf::from("/native"),device:Some(1),inode:Some(2)});
+        assert_eq!(p.state(),"configured");assert!(p.active());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn root_binding_detects_replacement_at_same_path(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join("repo");
+        fs::create_dir(&path).unwrap();let old=root_binding(&path).unwrap();
+        fs::rename(&path,temp.path().join("old")).unwrap();fs::create_dir(&path).unwrap();
+        let new=root_binding(&path).unwrap();assert_eq!(old.path,new.path);assert_ne!(old,new);
     }
     #[test]
     fn unsafe_tree_names_fail_closed(){

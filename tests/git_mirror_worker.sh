@@ -114,12 +114,57 @@ def kill(prop):
     if prop.poll() is None:os.killpg(prop.pid,signal.SIGKILL);prop.wait(timeout=10)
 # Default-on but inert with no configured destination or scratch.
 r=worker();assert r["state"]=="unconfigured" and not scratch.exists() and not dest.exists(),r
+# A copied explicit policy is not authorization for another native root,
+# even when its configured target has not yet been created. Legacy unbound
+# config likewise requires explicit reconfigure; enable alone cannot bind.
+uncreated=root/"uncreated-mirror"
+call("mirror","configure",str(uncreated),"--bookmark","main")
+policy_path=pathlib.Path(".jj/repo/git-mirror-policy-v1.json")
+original_policy=json.loads(policy_path.read_text())
+copied=root/"copied";copied.mkdir()
+def other(*args):
+    return subprocess.run([binary,*args],cwd=copied,check=True,capture_output=True,timeout=30).stdout
+other("init-slice")
+copied_policy=copied/".jj/repo/git-mirror-policy-v1.json"
+def put_policy(value):copied_policy.write_text(json.dumps(value))
+put_policy(original_policy)
+assert json.loads(other("mirror","status"))["state"]=="needs_reconfigure"
+assert json.loads(other("mirror","worker","--once"))["state"]=="needs_reconfigure"
+assert json.loads(other("mirror","sync"))["state"]=="needs_reconfigure"
+assert not uncreated.exists() and not (copied/".jj/repo/git-mirror-worker-v1").exists()
+legacy=dict(original_policy);legacy.pop("binding")
+put_policy(legacy)
+assert json.loads(other("mirror","enable"))["state"]=="needs_reconfigure"
+assert json.loads(other("mirror","worker","--once"))["state"]=="needs_reconfigure"
+assert not uncreated.exists()
+# Explicitly bind a different destination to the new native root.
+(copied/"data").write_text("independent")
+other("commit","-m","independent")
+independent=other("log","-r","@-","--no-graph","-T","commit_id").decode()
+other("bookmark","create","main","-r",independent)
+copied_dest=root/"copied-mirror"
+cfg=json.loads(other("mirror","configure",str(copied_dest),"--bookmark","main"))
+assert cfg["state"]=="configured" and cfg["generation"]>original_policy["generation"],cfg
+assert json.loads(other("mirror","worker","--once"))["state"]=="synced"
+copied_ref=mirror_ref(copied_dest)
+# Same path with a different directory inode also invalidates authorization.
+copied_repo=copied/".jj/repo"
+backup=copied/".jj/old-repo"
+copied_repo.rename(backup)
+shutil.copytree(backup,copied_repo)
+assert os.stat(backup).st_ino!=os.stat(copied_repo).st_ino
+assert json.loads(other("mirror","worker","--once"))["state"]=="needs_reconfigure"
+assert mirror_ref(copied_dest)==copied_ref and not uncreated.exists()
 A=publish(1,True)
 call("mirror","configure",str(dest),"--bookmark","main")
 r=worker();assert r["state"]=="synced" and r["native_head"]==A,r
 GA=current(dest,1)
 assert worker()["state"]=="synced"
 baseline=inventory(dest)
+# Copied policy whose original owned target already exists must also be inert.
+put_policy(json.loads(policy_path.read_text()))
+assert json.loads(other("mirror","worker","--once"))["state"]=="needs_reconfigure"
+assert inventory(dest)==baseline and not uncreated.exists()
 B=publish(2)
 prop,env=start_stall("superseded")
 try:
