@@ -7,6 +7,7 @@ on:
       - 'crates/slicevcs-cli/src/git_import.rs'
       - 'crates/slicevcs-cli/src/main.rs'
       - 'tests/git_native_mirror.sh'
+      - 'tests/git_mirror_observer.sh'
       - 'tests/git_export_roundtrip.sh'
       - '.github/workflows/native-git-mirror.yml'
       - 'Cargo.lock'
@@ -54,4 +55,5 @@ jobs:
           for packed in 0 1; do
             PACKED_TREES="$packed" bash tests/git_export_roundtrip.sh
             PACKED_TREES="$packed" bash tests/git_native_mirror.sh
+            PACKED_TREES="$packed" bash tests/git_mirror_observer.sh
           done

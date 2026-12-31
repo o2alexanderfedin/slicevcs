@@ -104,6 +104,12 @@ enum MirrorCommand {
     Enable,
     /// Manually update the explicitly configured local published bookmark.
     Sync,
+    /// Observe the latest published selected bookmark and durably coalesce a local intent.
+    Observe,
+    /// Show the eligible local intent; stale policy generations are never eligible.
+    Outbox,
+    /// Poll published operations without opening a native backend or performing Git writes.
+    Watch { #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long)] observations:Option<u64> },
 }
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
     use jj_cli::command_error::user_error;
@@ -166,6 +172,38 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         Command::Mirror { command } => {
+            // Observer avoids workspace loading entirely: generic loading can
+            // rebuild an index or refuse a concurrent native pool writer.
+            if matches!(&command,MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}) {
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror observation uses current published operations only"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                match command {
+                    MirrorCommand::Observe=>serde_json::to_writer(&mut writer,&native_git::observe(&repo_path).await.map_err(user_error)?).map_err(user_error)?,
+                    MirrorCommand::Outbox=>serde_json::to_writer(&mut writer,&native_git::outbox_status(&repo_path).map_err(user_error)?).map_err(user_error)?,
+                    MirrorCommand::Watch{interval_ms,observations}=>{
+                        if !(100..=60_000).contains(&interval_ms)||observations==Some(0){return Err(user_error("Watch interval must be 100..60000 ms and observations must be positive"));}
+                        let mut done=0u64;
+                        loop {
+                            // In the foreground, stdout is intended for a service supervisor.
+                            // An unavailable/conflicted operation is retried, never sent.
+                            let value=match native_git::observe(&repo_path).await {
+                                Ok(observation)=>serde_json::to_value(observation).map_err(user_error)?,
+                                Err(e)=>serde_json::json!({"state":"observation_error","error":e.to_string(),"sender_supported":false}),
+                            };
+                            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                            writer.write_all(b"\n").map_err(user_error)?;
+                            writer.flush().map_err(user_error)?;
+                            done=done.saturating_add(1);
+                            if observations==Some(done){return Ok(());}
+                            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+                        }
+                    }
+                    _=>unreachable!(),
+                }
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
             let workspace=helper.load_workspace()?;
             let loader=workspace.repo_loader();
             if loader.store().backend_impl::<SliceBackend>().is_none(){
@@ -179,6 +217,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 MirrorCommand::Disable=>serde_json::to_value(native_git::set_enabled(repo_path,false).map_err(user_error)?),
                 MirrorCommand::Enable=>serde_json::to_value(native_git::set_enabled(repo_path,true).map_err(user_error)?),
                 MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),
+                MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}=>unreachable!(),
             }.map_err(user_error)?;
             let mut writer=ui.stdout_formatter();
             serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
