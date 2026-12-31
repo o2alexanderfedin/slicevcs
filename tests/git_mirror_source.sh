@@ -52,7 +52,7 @@ assert call("mirror","configure",str(source),"--bookmark","main","--mode","sourc
 assert call("mirror","configure",str(source),"--bookmark","main","--include","src",check=False).returncode!=0
 assert not source.exists()
 private=b"private uniquely excluded history blob\0"
-binary=b"binary in allowed directory\0\xff"
+binary_blob=b"binary in allowed directory\0\xff"
 env=b"test_secret_value=synthetic-only"
 marker=b"-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic-fixture-marker"
 large=b"large source fixture "+b"x"*600
@@ -64,7 +64,7 @@ put("Makefile",b"all:\n\ttrue\n")
 put("build/build.sh",b"#!/bin/sh\ntrue\n");pathlib.Path("build/build.sh").chmod(0o755)
 for prefix in ["src/shared","tools/shared"]:
     put(prefix+"/same.txt",b"shared content\n");put(prefix+"/skip.txt",skip)
-put("private/data.bin",private);put("src/binary.bin",binary)
+put("private/data.bin",private);put("src/binary.bin",binary_blob)
 put("src/.env",env);put("src/key-as-source.txt",marker);put("src/large.txt",large)
 put("tools/excluded/secret.txt",other)
 os.symlink(symlink_target.decode(),"src/link")
@@ -92,7 +92,7 @@ full_snapshot=inv(full)
 cfg=config(source,rules);assert cfg["projection"]["mode"]=="source";pid=cfg["projection_id"]
 r=worker();assert r["state"]=="synced" and r["native_head"]==M,r
 GS=ref(source);assert GS!=GF
-mp=mmap(source);ids=mp["commits"];assert mp["projection"]["mode"]=="source"
+mp=mmap(source);ids=mp["commits"];assert mp["projection"]["mode"]=="source" and mp["projection_id"]==pid
 expected={"src/main.c","Makefile","build/build.sh","src/shared/same.txt","src/shared/skip.txt","tools/shared/same.txt"}
 assert paths(source,ids[A])==expected
 assert paths(source,ids[B])==expected
@@ -111,7 +111,7 @@ group={}
 for k,v in mp["trees"].items():
     n,context=k.split(":");group.setdefault(n,set()).add(v)
 assert any(len(v)>1 for v in group.values()),group
-disallowed=[oid(x) for x in [private,binary,env,marker,large,other,symlink_target]]
+disallowed=[oid(x) for x in [private,binary_blob,env,marker,large,other,symlink_target]]
 for blob in disallowed:assert git(full,"cat-file","-e",blob).returncode==0,blob
 assert_absent(source,disallowed)
 assert inv(full)==full_snapshot
@@ -181,6 +181,35 @@ for commit in mmap(different)["commits"].values():
 # policy both src/shared and tools/shared/skip are denied, so absent entirely.
 assert_absent(different,disallowed+[oid(skip)])
 assert inv(full)==full_snapshot and inv(same)==before
+# Explicit message preservation is a distinct authorization and fingerprint.
+messages=root/"messages.git"
+kept=config(messages,new_rules+["--keep-messages"])
+assert kept["projection_id"]!=newer["projection_id"]
+r=worker();assert r["state"]=="synced"
+assert b"SECRET_MESSAGE_SHOULD_NOT_LEAK" in git(messages,"log","--format=%B","--all").stdout
+assert_absent(messages,disallowed+[oid(skip)])
+messages_before=inv(messages)
+# Simulate an older semantic fingerprint still persisted with same rule fields.
+# It must not become eligible on upgrade, or reuse an old object database.
+policy_path=pathlib.Path(".jj/repo/git-mirror-policy-v1.json")
+stale=json.loads(policy_path.read_text());stale["projection_id"]="0"*128
+policy_path.write_text(json.dumps(stale))
+status=json.loads(call("mirror","status").stdout)
+assert status["state"]=="needs_reconfigure" and status["recorded_projection_id"]=="0"*128,status
+assert worker()["state"]=="needs_reconfigure"
+assert inv(messages)==messages_before
+assert call("mirror","configure",str(messages),"--bookmark","main","--mode","source",*new_rules,"--keep-messages",check=False).returncode!=0
+fresh=root/"fresh-id.git"
+rebound=config(fresh,new_rules+["--keep-messages"])
+assert rebound["generation"]>kept["generation"] and rebound["projection_id"]==kept["projection_id"]
+r=worker();assert r["state"]=="synced" and ref(fresh)==ref(messages)
+assert_absent(fresh,disallowed+[oid(skip)])
+assert inv(messages)==messages_before
+# Source map itself is also projection-version bound, not just policy.
+bad=mmap(fresh);bad["projection_id"]="f"*128
+(fresh/"SLICEVCS_MIRROR_MAP_V1.json").write_text(json.dumps(bad))
+assert call("mirror","configure",str(fresh),"--bookmark","main","--mode","source",*new_rules,"--keep-messages",check=False).returncode!=0
+assert call("mirror","sync",check=False).returncode!=0
 print("GIT_MIRROR_SOURCE_PASS pooled="+pooled)
 PY
 done

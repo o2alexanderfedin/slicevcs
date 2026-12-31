@@ -64,7 +64,14 @@ impl Projection{
     }
     pub(crate) fn filter(&self)->Option<&SourceFilter>{match self{Self::Full=>None,Self::Source{filter}=>Some(filter)}}
     pub(crate) fn mode(&self)->&'static str{match self{Self::Full=>"full",Self::Source{..}=>"source"}}
+    // An absent recorded ID is grandfathered only for the pre-filter full
+    // projection. Never infer a source projection's prior semantic version.
+    pub(crate) fn matches_recorded_id(&self,recorded:Option<&str>)->bool{
+        match recorded{Some(id)=>id==self.fingerprint(),None=>matches!(self,Self::Full)}
+    }
     pub(crate) fn fingerprint(&self)->String{
+        // Bump this source semantic version whenever built-in deny, text,
+        // metadata or path-matching semantics change; stored ID fences reuse.
         // Versioned canonical binary encoding of normalized explicit rules,
         // independent of serde representation and user argument order.
         let mut bytes=b"SliceVCS Git projection v1\0".to_vec();

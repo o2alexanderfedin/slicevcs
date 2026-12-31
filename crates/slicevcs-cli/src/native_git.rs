@@ -68,10 +68,12 @@ struct Policy {
     binding: Option<RootBinding>,
     #[serde(default)]
     projection:Projection,
+    #[serde(default)]
+    projection_id:Option<String>,
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None,projection:Projection::Full }
+        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None,projection:Projection::Full,projection_id:None }
     }
 }
 impl Policy {
@@ -84,6 +86,7 @@ impl Policy {
         }
         if let Some(bookmark) = &self.bookmark { crate::ref_publication::check_name(bookmark)?; }
         self.projection.validate()?;
+        if self.projection_id.as_ref().is_some_and(|id|!hex_len(id,128)){return Err(invalid("invalid recorded projection ID").into());}
         if let Some(binding)=&self.binding{
             if self.destination.is_none()||!binding.path.is_absolute()||binding.device.is_some()!=binding.inode.is_some(){
                 return Err(invalid("invalid mirror root authorization binding").into());
@@ -95,9 +98,9 @@ impl Policy {
         self.generation=self.generation.checked_add(1).ok_or_else(||invalid("mirror policy generation exhausted"))?;
         Ok(())
     }
-    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()}
+    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()&&self.projection.matches_recorded_id(self.projection_id.as_deref())}
     fn state(&self) -> &'static str {
-        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none(){"needs_reconfigure"}else { "configured" }
+        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none()||!self.projection.matches_recorded_id(self.projection_id.as_deref()){ "needs_reconfigure" }else { "configured" }
     }
 }
 
@@ -114,12 +117,13 @@ pub(crate) struct Status {
     local_worker_supported: bool,
     projection:Projection,
     projection_id:String,
+    recorded_projection_id:Option<String>,
 }
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
         Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
             destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux"),
-            projection_id:p.projection.fingerprint(),projection:p.projection }
+            projection_id:p.projection.fingerprint(),recorded_projection_id:p.projection_id,projection:p.projection }
     }
 }
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -196,14 +200,15 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     }
     validate_ref_name(&bookmark)?;
     let mut p=load_policy(repo_path)?;
-    if p.destination.as_ref()==Some(&destination)&&p.projection!=projection{
+    let projection_id=projection.fingerprint();
+    if p.destination.as_ref()==Some(&destination)&&(p.projection!=projection||!projection.matches_recorded_id(p.projection_id.as_deref())){
         return Err(invalid("projection change requires a different new mirror destination; never reuse existing full/filter objects").into());
     }
-    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding)||p.projection!=projection {
+    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding)||p.projection!=projection||p.projection_id.as_deref()!=Some(projection_id.as_str()) {
         p.advance()?;
         p.destination=Some(destination);
         p.bookmark=Some(bookmark);
-        p.binding=Some(binding);p.projection=projection;
+        p.binding=Some(binding);p.projection=projection;p.projection_id=Some(projection_id);
         durable_json(&repo_path.join(POLICY),&p)?;
     }
     Ok(p.into())
@@ -224,6 +229,8 @@ struct Map {
     #[serde(default)]
     projection:Projection,
     #[serde(default)]
+    projection_id:Option<String>,
+    #[serde(default)]
     empty_trees:BTreeSet<String>,
     #[serde(default)]
     skipped_files:BTreeMap<String,String>,
@@ -231,10 +238,10 @@ struct Map {
 impl Map {
     fn empty(owner:PathBuf,bookmark:String,projection:Projection)->Self{
         Self{schema:1,owner,bookmark,commits:BTreeMap::new(),trees:BTreeMap::new(),files:BTreeMap::new(),
-            symlinks:BTreeMap::new(),published:None,pending:None,projection,empty_trees:BTreeSet::new(),skipped_files:BTreeMap::new()}
+            symlinks:BTreeMap::new(),published:None,pending:None,projection_id:Some(projection.fingerprint()),projection,empty_trees:BTreeSet::new(),skipped_files:BTreeMap::new()}
     }
     fn validate(&self,owner:&Path,bookmark:&str,projection:&Projection)->Result<()> {
-        if self.schema!=1 || self.owner.as_path()!=owner || self.bookmark!=bookmark||&self.projection!=projection {
+        if self.schema!=1 || self.owner.as_path()!=owner || self.bookmark!=bookmark||&self.projection!=projection||!projection.matches_recorded_id(self.projection_id.as_deref()) {
             return Err(invalid("mirror belongs to another native root/bookmark, projection or format").into());
         }
         self.projection.validate()?;
@@ -755,13 +762,15 @@ struct Intent {
     #[serde(default)]
     projection:Projection,
     #[serde(default)]
+    projection_id:Option<String>,
+    #[serde(default)]
     failure:Option<WorkerFailure>,
 }
 fn hex_len(s:&str,n:usize)->bool{s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 impl Intent {
     fn new(owner:PathBuf,p:&Policy,operation:String,native_head:Option<String>,state:&str,git_head:Option<String>)->Result<Self>{
         let i=Self{schema:1,generation:p.generation,owner,destination:p.destination.clone().ok_or_else(||invalid("missing mirror destination"))?,
-            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,projection:p.projection.clone(),failure:None};
+            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,projection:p.projection.clone(),projection_id:p.projection_id.clone(),failure:None};
         i.validate()?;Ok(i)
     }
     fn validate(&self)->Result<()>{
@@ -770,6 +779,7 @@ impl Intent {
             return Err(invalid("invalid mirror outbox record").into());
         }
         crate::ref_publication::check_name(&self.bookmark)?;self.projection.validate()?;
+        if self.projection_id.as_ref().is_some_and(|id|!hex_len(id,128)){return Err(invalid("invalid intent projection ID").into());}
         if self.failure.as_ref().is_some_and(|f|f.message.len()>8192){return Err(invalid("oversized worker failure").into());}
         match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref(),self.failure.as_ref()){
             ("pending",Some(_),None,None)|("blocked",None,None,None)=>(),
@@ -782,7 +792,7 @@ impl Intent {
     }
     fn authorized(&self,owner:&Path,p:&Policy)->bool{
         p.active() && self.owner==owner && self.generation==p.generation &&
-        Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref() && self.projection==p.projection
+        Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref() && self.projection==p.projection && self.projection.matches_recorded_id(self.projection_id.as_deref())
     }
 }
 #[derive(Debug, Serialize)]
