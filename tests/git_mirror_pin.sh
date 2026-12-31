@@ -39,8 +39,13 @@ def state():
     return json.loads(call("ref-state","main"))
 def put(data,label):
     target.write_bytes(data)
+    # Pinned JJ intentionally excludes new files beyond its default snapshot
+    # max-new-file-size. Explicitly track this 2 MiB fixture, then independently
+    # verify the committed bytes before attempting the pin.
+    call("file","track","--include-ignored","payload")
     call("commit","-m",label)
     nid=call("log","-r","@-","--no-graph","-T","commit_id").decode()
+    assert call("file","show","-r",nid,"payload")==data,"fixture commit did not contain intended bytes"
     return nid
 def launch(s):
     proc=subprocess.Popen([binary,"mirror","pin-read","--bookmark","main","--expected-operation",s["operation"],"--expected-head",s["head"],"payload"],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
