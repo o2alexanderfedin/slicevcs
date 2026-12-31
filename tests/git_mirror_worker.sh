@@ -24,7 +24,7 @@ for pooled in 0 1; do
   cd "$root/native"
   "$BIN" init-slice "${mode[@]}" "${flags[@]}"
   python3 - "$BIN" "$root" "$pooled" <<'PY'
-import json,os,pathlib,shutil,signal,subprocess,sys,time
+import json,os,pathlib,select,shutil,signal,subprocess,sys,time
 binary,root,pooled=sys.argv[1:]
 root=pathlib.Path(root)
 dest=root/"mirror"
@@ -51,6 +51,13 @@ if mode=="stall" and "hash-object" in args and any("stage.git" in a for a in arg
         while not release.exists():
             if time.monotonic()>until:sys.exit(88)
             time.sleep(.02)
+if mode=="precas" and "update-ref" in args and os.environ["SHIM_DEST"] in args:
+    pathlib.Path(os.environ["SHIM_READY"]).write_text("precas")
+    release=pathlib.Path(os.environ["SHIM_RELEASE"])
+    until=time.monotonic()+45
+    while not release.exists():
+        if time.monotonic()>until:sys.exit(88)
+        time.sleep(.02)
 if mode=="uncertain" and "update-ref" in args and os.environ["SHIM_DEST"] in args:
     result=subprocess.run([real,*args])
     sys.exit(73 if result.returncode==0 else result.returncode)
@@ -86,16 +93,18 @@ def env_for(mode,tag):
     env=os.environ.copy();env.update(PATH=str(shim)+os.pathsep+env["PATH"],REAL_GIT=realgit,SHIM_MODE=mode,
         SHIM_READY=str(root/(tag+".ready")),SHIM_RELEASE=str(root/(tag+".release")),SHIM_DEST=str(next_dest))
     return env
-def start_stall(tag):
-    env=env_for("stall",tag)
+def start_barrier(tag,mode="stall",pin=True):
+    env=env_for(mode,tag)
     proc=subprocess.Popen([binary,"mirror","worker","--once"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
     until=time.monotonic()+30
     while not pathlib.Path(env["SHIM_READY"]).exists():
         assert proc.poll() is None,(proc.returncode,proc.stderr.read().decode())
         assert time.monotonic()<until,"staging barrier not reached"
         time.sleep(.02)
-    assert (scratch/"active").is_dir() and pin_active.is_dir()
+    assert (scratch/"active").is_dir() and pin_active.is_dir()==pin
     return proc,env
+def start_stall(tag):
+    return start_barrier(tag)
 def finish(prop,env):
     pathlib.Path(env["SHIM_RELEASE"]).touch()
     out,err=prop.communicate(timeout=30)
@@ -140,13 +149,30 @@ r=worker();assert r["state"]=="synced" and r["native_head"]==D,r
 GD=current(next_dest,4)
 assert not (scratch/"active").exists() and not pin_active.exists()
 assert r["counts"]["files_written"]==1 and r["counts"]["cache_hits"]>0,r
-# Lost-success acknowledgement after real local Git CAS (not a fabricated ref).
+# Crash after objects and durable pending receipt, BEFORE the actual ref CAS.
 E=publish(5)
+prop,env=start_barrier("before-cas","precas",False)
+try:
+    m=json.loads((next_dest/"SLICEVCS_MIRROR_MAP_V1.json").read_text())
+    assert m["published"]==GD and m["pending"] is not None and mirror_ref(next_dest)==GD
+finally:kill(prop)
+r=worker();assert r["state"]=="synced" and r["native_head"]==E and r["counts"]["files_written"]==0,r
+GD=current(next_dest,5)
+# Lost-success acknowledgement after real local Git CAS (not a fabricated ref).
+E=publish(55)
 r=worker(env=env_for("uncertain","cas"));assert r["state"]=="retry" and r["failure"]["kind"]=="transient",r
-actual=current(next_dest,5)
+actual=current(next_dest,55)
 m=json.loads((next_dest/"SLICEVCS_MIRROR_MAP_V1.json").read_text())
 assert m["published"]==GD and m["pending"]==actual
-r=worker("--retry");assert r["state"]=="unchanged" and r["native_head"]==E and r["git_head"]==actual,r
+retry_at=r["failure"]["retry_at_ms"]
+if int(time.time()*1000)<retry_at:
+    early=worker()
+    if int(time.time()*1000)<retry_at:assert early["state"]=="retry_wait",early
+while int(time.time()*1000)<retry_at:time.sleep(.05)
+r=worker()
+# If a very slow early observation already crossed the retry time, it may
+# have completed; in that case the durable receipt is already authoritative.
+assert r["state"] in ("unchanged","synced") and r["native_head"]==E and r["git_head"]==actual,r
 m=json.loads((next_dest/"SLICEVCS_MIRROR_MAP_V1.json").read_text())
 assert m["published"]==actual and m["pending"] is None
 assert json.loads(outbox.read_text())["state"]=="synced"
@@ -162,6 +188,47 @@ r=worker("--max-stage-bytes","1")
 assert r["state"]=="permanent" and "budget" in r["failure"]["message"] and not budget_dest.exists(),r
 r=worker("--retry");assert r["state"]=="synced" and r["native_head"]==F,r
 current(budget_dest,6)
+# A stale operation with unchanged policy must also refuse any destination
+# effects, not just the opt-out/reconfiguration case above.
+base_before=inventory(budget_dest)
+G=publish(7)
+prop,env=start_stall("new-operation")
+try:
+    H=publish(8)
+    assert prop.poll() is None and inventory(budget_dest)==base_before
+    r=finish(prop,env);assert r["state"]=="superseded",r
+finally:kill(prop)
+assert inventory(budget_dest)==base_before
+# A single continuously supervised process must pick up a new native
+# publication without manually dispatching another mirror job.
+daemon=subprocess.Popen([binary,"mirror","worker","--interval-ms","100"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0,start_new_session=True)
+def wait_status(target):
+    until=time.monotonic()+30
+    while time.monotonic()<until:
+        ready,_,_=select.select([daemon.stdout],[],[],max(0,until-time.monotonic()))
+        if not ready:break
+        line=daemon.stdout.readline()
+        assert line,(daemon.poll(),daemon.stderr.read().decode())
+        value=json.loads(line)
+        if value["state"]=="synced" and value["native_head"]==target:return value
+    raise AssertionError("supervised worker did not observe and synchronize published tip")
+try:
+    wait_status(H)
+    I=publish(9)
+    wait_status(I)
+    current(budget_dest,9)
+finally:kill(daemon)
+assert not (scratch/"active").exists() and not pin_active.exists()
+# Explicit different-local-device fixture for atomic loose object copying:
+# GH-hosted scratch is ext; /dev/shm is local tmpfs. No real remote endpoint.
+import tempfile
+if os.stat(root).st_dev!=os.stat("/dev/shm").st_dev:
+    with tempfile.TemporaryDirectory(prefix="slicevcs-local-dest-",dir="/dev/shm") as td:
+        cross=pathlib.Path(td)/"cross.git"
+        call("mirror","configure",str(cross),"--bookmark","main")
+        r=worker();assert r["state"]=="synced" and r["native_head"]==I,r
+        current(cross,9)
+        print("GIT_MIRROR_WORKER_CROSS_DEVICE_PASS")
 assert inventory(dest)==baseline and mirror_ref(next_dest)==GD
 print("GIT_MIRROR_WORKER_PASS pooled="+pooled)
 PY

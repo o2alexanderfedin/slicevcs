@@ -4,6 +4,7 @@ on:
     branches: [develop]
     paths:
       - 'crates/slicevcs-cli/src/native_git.rs'
+      - 'crates/slicevcs-cli/src/native_git/worker.rs'
       - 'crates/slicevcs-cli/src/pack_pin.rs'
       - 'crates/slicevcs-cli/src/backend.rs'
       - 'crates/slicevcs-cli/src/pool.rs'
