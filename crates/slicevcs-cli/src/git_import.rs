@@ -597,7 +597,7 @@ impl OriginalHistory {
     /// Validate original metadata against native typed objects before writing.
     pub(crate) async fn materialize_commit(&mut self,store:&Arc<Store>,destination:&Path,
         id:&CommitId,native_commit:&backend::Commit,parents:&[Oid],tree_cache:&mut BTreeSet<Oid>,
-        file_map:&mut BTreeMap<String,String>, symlink_map:&mut BTreeMap<String,String>)->Result<Oid>{
+        file_map:&mut BTreeMap<String,String>, symlink_map:&mut BTreeMap<String,String>,remaining:&mut Option<u64>)->Result<Oid>{
         let oid=self.commits.get(id).ok_or_else(||invalid("unmapped imported commit"))?.clone();
         let commit_raw=self.read_raw(&oid)?;
         if &expected_commit(store,&oid,&commit_raw,&self.manifest.objects)?!=native_commit{
@@ -625,6 +625,7 @@ impl OriginalHistory {
                         let native_file=file_id(r)?;
                         if file_map.get(&native_file.hex()).map(String::as_str)!=Some(item.oid.as_str()){
                             let mut reader=store.read_file(RepoPath::root(),&native_file).await?;
+                            crate::native_git::consume_stage_bytes(remaining,r.size)?;
                             export_object(destination,&item.oid,"blob",r.size,&mut reader).await?;
                             file_map.insert(native_file.hex(),item.oid.as_str().to_owned());
                         }
@@ -636,6 +637,7 @@ impl OriginalHistory {
                                 return Err(invalid("preserved original symlink length mismatch").into());
                             }
                             let mut reader=futures::io::Cursor::new(target.into_bytes());
+                            crate::native_git::consume_stage_bytes(remaining,r.size)?;
                             export_object(destination,&item.oid,"blob",r.size,&mut reader).await?;
                             symlink_map.insert(sid.hex(),item.oid.as_str().to_owned());
                         }
@@ -644,10 +646,12 @@ impl OriginalHistory {
             }
             let size=raw.len() as u64;
             let mut reader=futures::io::Cursor::new(raw);
+            crate::native_git::consume_stage_bytes(remaining,size)?;
             export_object(destination,&tree,"tree",size,&mut reader).await?;
         }
         let size=commit_raw.len() as u64;
         let mut reader=futures::io::Cursor::new(commit_raw);
+        crate::native_git::consume_stage_bytes(remaining,size)?;
         export_object(destination,&oid,"commit",size,&mut reader).await?;
         Ok(oid)
     }

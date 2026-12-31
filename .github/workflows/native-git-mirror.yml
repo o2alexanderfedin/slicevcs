@@ -12,6 +12,7 @@ on:
       - 'tests/git_native_mirror.sh'
       - 'tests/git_mirror_observer.sh'
       - 'tests/git_mirror_pin.sh'
+      - 'tests/git_mirror_worker.sh'
       - 'tests/git_export_roundtrip.sh'
       - '.github/workflows/native-git-mirror.yml'
       - 'Cargo.lock'
@@ -61,4 +62,5 @@ jobs:
             PACKED_TREES="$packed" bash tests/git_native_mirror.sh
             PACKED_TREES="$packed" bash tests/git_mirror_observer.sh
             PACKED_TREES="$packed" bash tests/git_mirror_pin.sh
+            PACKED_TREES="$packed" bash tests/git_mirror_worker.sh
           done

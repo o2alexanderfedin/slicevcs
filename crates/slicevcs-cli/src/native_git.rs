@@ -81,11 +81,12 @@ pub(crate) struct Status {
     bookmark: Option<String>,
     automatic: bool,
     remote_push_supported: bool,
+    local_worker_supported: bool,
 }
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
         Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
-            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false }
+            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux") }
     }
 }
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -163,7 +164,7 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     Ok(p.into())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Map {
     schema: u32,
@@ -302,7 +303,11 @@ fn recover_pending(path:&Path,map:&mut Map)->Result<()> {
 
 struct Child(std::process::Child);
 impl Drop for Child{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid>{
+pub(crate) fn consume_stage_bytes(remaining:&mut Option<u64>,n:u64)->io::Result<()> {
+    if let Some(left)=remaining{*left=left.checked_sub(n).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"private Git staging raw-byte budget exhausted"))?;}
+    Ok(())
+}
+async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin),remaining:&mut Option<u64>)->Result<Oid>{
     let mut child=Child(git(path).args(["hash-object","-w","--stdin","-t",kind])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?);
     let mut input=child.0.stdin.take().ok_or_else(||invalid("missing Git stdin"))?;
@@ -310,6 +315,7 @@ async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid
     loop{
         let n=reader.read(&mut buffer).await?;
         if n==0{break;}
+        consume_stage_bytes(remaining,n as u64)?;
         input.write_all(&buffer[..n])?;
     }
     drop(input);
@@ -322,8 +328,8 @@ async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid
     }
     Ok(Oid::parse(id.strip_suffix('\n').ok_or_else(||invalid("invalid Git output"))?)?)
 }
-async fn hash_bytes(path:&Path,kind:&str,raw:Vec<u8>)->Result<Oid>{
-    hash(path,kind,&mut Cursor::new(raw)).await
+async fn hash_bytes(path:&Path,kind:&str,raw:Vec<u8>,remaining:&mut Option<u64>)->Result<Oid>{
+    hash(path,kind,&mut Cursor::new(raw),remaining).await
 }
 fn name_ok(name:&str)->Result<()> {
     if name.is_empty() || matches!(name,"."|"..") || name.eq_ignore_ascii_case(".git") ||
@@ -365,7 +371,7 @@ fn native_commit_bytes(id:&CommitId,c:&jj_core::backend::Commit,tree:&Oid,parent
 struct Counts{commits_written:u64,trees_written:u64,files_written:u64,symlinks_written:u64,cache_hits:u64}
 struct Converter<'a>{
     store:&'a Arc<Store>,path:&'a Path,map:&'a mut Map,original:Option<OriginalHistory>,
-    imported_trees:BTreeSet<Oid>,counts:Counts,
+    imported_trees:BTreeSet<Oid>,counts:Counts,remaining:Option<u64>,
 }
 impl Converter<'_>{
     fn budget(&self)->Result<()>{
@@ -393,7 +399,7 @@ impl Converter<'_>{
                     }else{
                         self.budget()?;
                         let mut stream=self.store.read_file(RepoPath::root(),id).await?;
-                        let oid=hash(self.path,"blob",&mut stream).await?;
+                        let oid=hash(self.path,"blob",&mut stream,&mut self.remaining).await?;
                         self.map.files.insert(native,oid.as_str().to_owned());
                         self.counts.files_written+=1;oid
                     };
@@ -408,7 +414,7 @@ impl Converter<'_>{
                         let target=self.store.read_symlink(RepoPath::root(),id).await?;
                         check_hash(id,&RawBytes(target.as_bytes()))?;
                         if target.contains('\0'){return Err(invalid("unrepresentable symlink target").into());}
-                        let oid=hash_bytes(self.path,"blob",target.into_bytes()).await?;
+                        let oid=hash_bytes(self.path,"blob",target.into_bytes(),&mut self.remaining).await?;
                         self.map.symlinks.insert(native,oid.as_str().to_owned());
                         self.counts.symlinks_written+=1;oid
                     };
@@ -426,7 +432,7 @@ impl Converter<'_>{
         entries.sort_by(|a,b|a.0.cmp(&b.0));
         let mut raw=Vec::with_capacity(bytes);
         for (_,entry) in entries{raw.extend(entry);}
-        let oid=hash_bytes(self.path,"tree",raw).await?;
+        let oid=hash_bytes(self.path,"tree",raw,&mut self.remaining).await?;
         self.budget()?;
         self.map.trees.insert(key,oid.as_str().to_owned());
         self.counts.trees_written+=1;
@@ -465,11 +471,11 @@ impl Converter<'_>{
             let oid=if is_imported {
                 self.original.as_mut().ok_or_else(||invalid("missing original mapping"))?
                     .materialize_commit(self.store,self.path,&id,&c,&parents,&mut self.imported_trees,
-                        &mut self.map.files,&mut self.map.symlinks).await?
+                        &mut self.map.files,&mut self.map.symlinks,&mut self.remaining).await?
             } else {
                 let root=c.root_tree.as_resolved().ok_or_else(||invalid("conflicted native tree cannot be mirrored"))?;
                 let tree=self.tree(root,0).await?;
-                hash_bytes(self.path,"commit",native_commit_bytes(&id,&c,&tree,&parents)?).await?
+                hash_bytes(self.path,"commit",native_commit_bytes(&id,&c,&tree,&parents)?,&mut self.remaining).await?
             };
             self.budget()?;
             self.map.commits.insert(key,oid.as_str().to_owned());
@@ -523,7 +529,7 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     // A ref CAS additionally rejects independent Git updates.
     recover_pending(destination,&mut map)?;
     let mut converter=Converter{store,path:destination,map:&mut map,original:OriginalHistory::open(repo_path)?,
-        imported_trees:BTreeSet::new(),counts:Counts::default()};
+        imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:None};
     let oid=converter.convert(&head).await?;
     let counts=std::mem::take(&mut converter.counts);
     drop(converter);
@@ -567,17 +573,22 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
 // The selected head, not every transient working-copy operation, is the durable
 // intent. No remote effect or payload read is performed by this observer.
 const OUTBOX: &str = "git-mirror-outbox-v1.json";
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct WorkerFailure{kind:String,message:String,attempts:u32,retry_at_ms:Option<u64>}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Intent {
     schema:u32, generation:u64, owner:PathBuf, destination:PathBuf, bookmark:String,
     operation:String, native_head:Option<String>, state:String, git_head:Option<String>,
+    #[serde(default)]
+    failure:Option<WorkerFailure>,
 }
 fn hex_len(s:&str,n:usize)->bool{s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 impl Intent {
     fn new(owner:PathBuf,p:&Policy,operation:String,native_head:Option<String>,state:&str,git_head:Option<String>)->Result<Self>{
         let i=Self{schema:1,generation:p.generation,owner,destination:p.destination.clone().ok_or_else(||invalid("missing mirror destination"))?,
-            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head};
+            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,failure:None};
         i.validate()?;Ok(i)
     }
     fn validate(&self)->Result<()>{
@@ -586,9 +597,12 @@ impl Intent {
             return Err(invalid("invalid mirror outbox record").into());
         }
         crate::ref_publication::check_name(&self.bookmark)?;
-        match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref()){
-            ("pending",Some(_),None)|("blocked",None,None)=>(),
-            ("synced",Some(_),Some(oid))=>{Oid::parse(oid)?;},
+        if self.failure.as_ref().is_some_and(|f|f.message.len()>8192){return Err(invalid("oversized worker failure").into());}
+        match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref(),self.failure.as_ref()){
+            ("pending",Some(_),None,None)|("blocked",None,None,None)=>(),
+            ("synced",Some(_),Some(oid),None)=>{Oid::parse(oid)?;},
+            ("retry",Some(_),None,Some(f)) if f.kind=="transient"&&f.attempts>0&&f.retry_at_ms.is_some()=>(),
+            ("permanent",Some(_),None,Some(f)) if f.kind=="permanent"&&f.attempts>0&&f.retry_at_ms.is_none()=>(),
             _=>return Err(invalid("inconsistent mirror outbox record").into()),
         }
         Ok(())
@@ -734,6 +748,381 @@ pub(crate) async fn read_pinned(repo_path:&Path,bookmark:&str,expected_operation
     }
     writer.flush()?;
     Ok(())
+}
+
+// Local asynchronous worker: immutable private staging is deliberately
+// separate from the short policy-fenced destination publication phase.
+#[cfg(target_os="linux")]
+pub(crate) mod worker {
+use super::*;
+use std::{os::unix::{ffi::OsStrExt,fs::DirBuilderExt},os::fd::AsRawFd,time::{SystemTime,UNIX_EPOCH}};
+const WORKER_DIR:&str="git-mirror-worker-v1";
+const ACTIVE:&str="active";
+const OWNER:&str="owner.json";
+const MAX_STAGE_BYTES:u64=4*1024*1024*1024*1024;
+#[derive(Debug)]
+enum FailureClass{Transient,Permanent,Superseded}
+struct Problem{class:FailureClass,reason:String}
+impl Problem{
+    fn transient(e:impl std::fmt::Display)->Self{Self{class:FailureClass::Transient,reason:e.to_string()}}
+    fn permanent(e:impl std::fmt::Display)->Self{Self{class:FailureClass::Permanent,reason:e.to_string()}}
+    fn superseded(e:impl std::fmt::Display)->Self{Self{class:FailureClass::Superseded,reason:e.to_string()}}
+    fn classified(e:Box<dyn std::error::Error+Send+Sync>)->Self{
+        // Invalid local structure/unsupported semantic projection is not an
+        // endless retry. Transient IO and admission failures can retry.
+        let mut current:Option<&(dyn std::error::Error+'static)>=Some(e.as_ref());
+        let mut permanent=false;
+        while let Some(cause)=current{
+            if let Some(io)=cause.downcast_ref::<io::Error>(){
+                if matches!(io.kind(),io::ErrorKind::InvalidData|io::ErrorKind::InvalidInput|io::ErrorKind::Unsupported){permanent=true;break;}
+            }
+            current=cause.source();
+        }
+        if permanent{Self::permanent(e)}else{Self::transient(e)}
+    }
+}
+type Attempt<T>=std::result::Result<T,Problem>;
+#[derive(Debug,Serialize)]
+pub(crate) struct WorkerResult{
+    state:String,generation:u64,native_head:Option<String>,git_head:Option<String>,failure:Option<WorkerFailure>,counts:Counts,
+}
+fn result(obs:&Observation,state:&str)->WorkerResult{
+    WorkerResult{state:state.to_owned(),generation:obs.generation,
+        native_head:obs.intent.as_ref().and_then(|i|i.native_head.clone()),
+        git_head:obs.intent.as_ref().and_then(|i|i.git_head.clone()),
+        failure:obs.intent.as_ref().and_then(|i|i.failure.clone()),counts:Counts::default()}
+}
+fn now_ms()->Result<u64>{
+    Ok(u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?)
+}
+fn stage_owner(owner:&Path)->serde_json::Value{serde_json::json!({"schema":1,"owner":owner})}
+fn owned(path:&Path,owner:&Path)->Result<()>{
+    if !fs::symlink_metadata(path)?.is_dir()||read_json::<serde_json::Value>(&path.join(OWNER))?!=Some(stage_owner(owner)){
+        return Err(invalid("unknown worker scratch; never adopt or remove").into());
+    }
+    Ok(())
+}
+fn private_dir(path:&Path)->io::Result<()> {let mut b=fs::DirBuilder::new();b.mode(0o700);b.create(path)}
+struct Scratch{active:PathBuf,_guard:File}
+impl Drop for Scratch{
+    fn drop(&mut self){let _=fs::remove_dir_all(&self.active);let _=self._guard.unlock();}
+}
+impl Scratch{
+    fn acquire(repo_path:&Path,owner:&Path)->Result<Self>{
+        crate::pack_pin::require_local_fs(repo_path)?;
+        let root=repo_path.join(WORKER_DIR);
+        match private_dir(&root){
+            Ok(())=>durable_json(&root.join(OWNER),&stage_owner(owner))?,
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{},
+            Err(e)=>return Err(e.into()),
+        }
+        owned(&root,owner)?;
+        let path=root.join("lease");
+        match fs::symlink_metadata(&path){
+            Ok(m) if !m.is_file()=>return Err(invalid("invalid worker scratch lock").into()),
+            Ok(_)=>{},
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
+        let guard=OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+        guard.try_lock().map_err(|_|io::Error::new(io::ErrorKind::WouldBlock,"local mirror worker already active"))?;
+        owned(&root,owner)?;
+        let active=root.join(ACTIVE);
+        match fs::symlink_metadata(&active){
+            Ok(m) if m.is_dir()=>{
+                if fs::read_dir(&active)?.next().is_none(){fs::remove_dir(&active)?;}
+                else{owned(&active,owner)?;fs::remove_dir_all(&active)?;}
+            }
+            Ok(_)=>return Err(invalid("unknown worker active scratch").into()),
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
+        private_dir(&active)?;
+        let s=Self{active,_guard:guard};
+        durable_json(&s.active.join(OWNER),&stage_owner(owner))?;
+        Ok(s)
+    }
+}
+fn available_bytes(path:&Path)->Result<u64>{
+    let file=File::open(path)?;
+    let mut stat=std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: valid directory fd, initialized statvfs out parameter on success.
+    if unsafe{libc::fstatvfs(file.as_raw_fd(),stat.as_mut_ptr())}!=0{return Err(io::Error::last_os_error().into());}
+    let stat=unsafe{stat.assume_init()};
+    (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64).ok_or_else(||invalid("filesystem free byte count overflow").into())
+}
+fn parent_check(destination:&Path)->Result<()>{
+    let parent=destination.parent().ok_or_else(||invalid("no mirror destination parent"))?;
+    if parent.canonicalize()?.as_path()!=parent{return Err(invalid("mirror destination parent changed").into());}
+    crate::pack_pin::require_local_fs(parent)?;
+    Ok(())
+}
+fn real_dir(path:&Path)->Result<()>{
+    if !fs::symlink_metadata(path)?.is_dir(){return Err(invalid("non-directory/symlink Git object path").into());}Ok(())
+}
+fn local_object_dirs(destination:&Path)->Result<()>{
+    real_dir(&destination.join("objects"))?;
+    for name in ["info","pack"]{real_dir(&destination.join("objects").join(name))?;}
+    // The alternate must not walk symlinked shards or object files. Current
+    // mirror path is trusted/cooperating; hostile directory replacement is
+    // not a security boundary. No nested alternates or promisor transport.
+    for entry in fs::read_dir(destination.join("objects"))?{
+        let item=entry?;let name=item.file_name();let Some(text)=name.to_str() else{return Err(invalid("non-UTF8 Git object entry").into());};
+        if text=="info"||text=="pack"||hex_len(text,2){
+            real_dir(&item.path())?;
+            for child in fs::read_dir(item.path())?{
+                let child=child?;
+                if !child.file_type()?.is_file(){return Err(invalid("non-regular Git alternate object entry").into());}
+                if child.file_name().to_string_lossy().ends_with(".promisor"){return Err(invalid("promisor Git alternate unsupported").into());}
+            }
+        }else{return Err(invalid("unknown Git object layout").into());}
+    }
+    Ok(())
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Snapshot{raw:Option<Map>,actual:Option<String>,effective:Map}
+fn snapshot(destination:&Path,owner:&Path,bookmark:&str)->Result<Snapshot>{
+    parent_check(destination)?;
+    match fs::symlink_metadata(destination){
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(Snapshot{raw:None,actual:None,effective:Map::empty(owner.to_owned(),bookmark.to_owned())}),
+        Err(e)=>return Err(e.into()),
+        Ok(m) if !m.is_dir()=>return Err(invalid("mirror destination is no longer an actual directory").into()),
+        Ok(_)=>{}
+    }
+    validate_destination(destination)?;local_object_dirs(destination)?;
+    let raw:Map=read_json(&destination.join(MAP))?.ok_or_else(||invalid("existing destination is not an owned mirror"))?;
+    raw.validate(owner,bookmark)?;
+    let actual=ref_target(destination,&format!("refs/heads/{bookmark}"))?;
+    let mut effective=raw.clone();
+    match &raw.pending{
+        Some(pending) if actual.as_ref()==Some(pending)=>{effective.published=actual.clone();effective.pending=None;}
+        Some(_) if actual==raw.published=>{effective.pending=None;}
+        None if actual==raw.published=>{},
+        _=>return Err(invalid("local mirror diverged; no ref overwritten").into()),
+    }
+    Ok(Snapshot{raw:Some(raw),actual,effective})
+}
+fn init_stage(path:&Path,existing:bool,destination:&Path)->Result<()>{
+    let mut c=isolated_git();
+    c.args(["-c","core.hooksPath=/dev/null","init","--bare","--object-format=sha1","--template="]).arg(path);
+    checked(c)?;
+    if existing{
+        let alternate=destination.join("objects");
+        let text=alternate.to_str().ok_or_else(||invalid("non-UTF8 mirror alternate location"))?;
+        if text.contains(['\n','\r','\0']){return Err(invalid("unsafe Git alternate location").into());}
+        // Only the private staging repository has this read-only access to the
+        // already-owned destination. No alternates are installed in the mirror.
+        let mut f=OpenOptions::new().write(true).create_new(true).open(path.join("objects/info/alternates"))?;
+        f.write_all(text.as_bytes())?;f.write_all(b"\n")?;
+    }
+    Ok(())
+}
+fn init_destination_atomic(destination:&Path,owner:&Path,bookmark:&str)->Result<()>{
+    let parent=destination.parent().ok_or_else(||invalid("missing destination parent"))?;
+    let temp=tempfile::Builder::new().prefix(".slicevcs-mirror-empty-init-").tempdir_in(parent)?;
+    let new=temp.path().join("repo");
+    open_destination(&new,owner,bookmark)?;
+    // Git setup files and mapping were created in a private sibling. Make its
+    // basic structure durable before a no-replace rename into the configured
+    // destination. No payload is present in this initialization scratch.
+    for entry in ["HEAD","config",MAP]{File::open(new.join(entry))?.sync_all()?;}
+    for entry in ["objects/info","objects/pack","objects","refs/heads","refs/tags","refs"]{File::open(new.join(entry))?.sync_all()?;}
+    File::open(&new)?.sync_all()?;
+    let from=std::ffi::CString::new(new.as_os_str().as_bytes())?;
+    let to=std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    // SAFETY: valid NUL-terminated paths and Linux renameat2 NOREPLACE; never
+    // overwrite even an empty unrelated directory. No force/portable fallback.
+    if unsafe{libc::renameat2(libc::AT_FDCWD,from.as_ptr(),libc::AT_FDCWD,to.as_ptr(),libc::RENAME_NOREPLACE)}!=0{
+        return Err(io::Error::last_os_error().into());
+    }
+    File::open(parent)?.sync_all()?;Ok(())
+}
+fn stage_objects(stage:&Path)->Result<Vec<(PathBuf,PathBuf,u64)>>{
+    let mut objects=Vec::new();let mut bytes=0u64;
+    for entry in fs::read_dir(stage.join("objects"))?{
+        let entry=entry?;let name=entry.file_name();
+        let Some(shard)=name.to_str() else{return Err(invalid("non-UTF8 private Git object directory").into());};
+        if shard=="info"{continue;}
+        if shard=="pack"{if fs::read_dir(entry.path())?.next().is_some(){return Err(invalid("unexpected staged pack").into());}continue;}
+        if !hex_len(shard,2){return Err(invalid("unexpected private Git object layout").into());}
+        real_dir(&entry.path())?;
+        for file in fs::read_dir(entry.path())?{
+            let file=file?;let name=file.file_name();let Some(rest)=name.to_str() else{return Err(invalid("invalid staged object name").into());};
+            if !hex_len(rest,38)||!file.file_type()?.is_file(){return Err(invalid("invalid staged loose object").into());}
+            if objects.len()>=MAX_OBJECTS{return Err(invalid("staged object count exceeded").into());}
+            let n=file.metadata()?.len();
+            bytes=bytes.checked_add(n).filter(|n|*n<=MAX_STAGE_BYTES).ok_or_else(||invalid("staged object bytes exceed limit"))?;
+            objects.push((file.path(),PathBuf::from(shard).join(rest),n));
+        }
+    }
+    objects.sort_by(|a,b|a.1.cmp(&b.1));Ok(objects)
+}
+fn identical(a:&Path,b:&Path,n:u64)->Result<bool>{
+    if !fs::symlink_metadata(b)?.is_file() || fs::metadata(b)?.len()!=n{return Ok(false);}
+    let mut a=File::open(a)?;let mut b=File::open(b)?;
+    let mut x=[0u8;64*1024];let mut y=[0u8;64*1024];
+    let mut left=n;
+    while left>0{
+        let count=left.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..count])?;b.read_exact(&mut y[..count])?;
+        if x[..count]!=y[..count]{return Ok(false);}left-=count as u64;
+    }
+    Ok(true)
+}
+fn install_objects(destination:&Path,objects:&[(PathBuf,PathBuf,u64)])->Result<()>{
+    let object_dir=destination.join("objects");real_dir(&object_dir)?;
+    for (src,relative,n) in objects{
+        let dst=object_dir.join(relative);
+        let dir=dst.parent().ok_or_else(||invalid("missing destination object shard"))?;
+        match fs::create_dir(dir){
+            Ok(())=>File::open(&object_dir)?.sync_all()?,
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>real_dir(dir)?,
+            Err(e)=>return Err(e.into()),
+        }
+        match fs::hard_link(src,&dst){
+            Ok(())=>{},
+            Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{
+                if !identical(src,&dst,*n)?{return Err(invalid("existing loose object bytes differ; never overwrite").into());}
+            }
+            Err(e) if e.raw_os_error()==Some(libc::EXDEV)=>{
+                // Destination is an explicitly configured local filesystem;
+                // installing Git objects across local devices needs a copy.
+                // This is never a source-pack pin fallback. No overwrite.
+                let mut temp=tempfile::NamedTempFile::new_in(dir)?;
+                if io::copy(&mut File::open(src)?,&mut temp)?!=*n{return Err(invalid("short staged object copy").into());}
+                temp.as_file().sync_all()?;
+                match temp.persist_noclobber(&dst){
+                    Ok(_)=>{},
+                    Err(e) if e.error.kind()==io::ErrorKind::AlreadyExists=>{
+                        if !identical(src,&dst,*n)?{return Err(invalid("existing loose object bytes differ; never overwrite").into());}
+                    }
+                    Err(e)=>return Err(e.error.into()),
+                }
+            }
+            Err(e)=>return Err(e.into()),
+        }
+        File::open(&dst)?.sync_all()?;File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::MergeOptions,max_bytes:u64)->Attempt<WorkerResult>{
+    let owner=repo_path.canonicalize().map_err(Problem::transient)?;
+    // No policy/native lease across staging. A stale intent cannot publish.
+    let p=load_policy(repo_path).map_err(Problem::classified)?;
+    if !intent.authorized(&owner,&p){return Err(Problem::superseded("policy changed before staging"));}
+    let head=intent.native_head.as_ref().ok_or_else(||Problem::permanent("missing selected head"))?;
+    let (operation,current)=published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?;
+    if current.as_ref()!=Some(head){return Err(Problem::superseded("selected tip changed before staging"));}
+    let original=snapshot(&intent.destination,&owner,&intent.bookmark).map_err(Problem::classified)?;
+    let scratch=Scratch::acquire(repo_path,&owner).map_err(|e|{
+        if e.downcast_ref::<io::Error>().is_some_and(|io|io.kind()==io::ErrorKind::WouldBlock){Problem::superseded(e)}else{Problem::classified(e)}
+    })?;
+    let stage=scratch.active.join("stage.git");
+    init_stage(&stage,original.raw.is_some(),&intent.destination).map_err(Problem::classified)?;
+    let free=available_bytes(repo_path).map_err(Problem::transient)?;
+    // Raw bytes include every newly streamed object (metadata, imported blob
+    // and native blob). Reserve half the free space plus impose explicit cap;
+    // this is not an OS block reservation against unrelated writers.
+    let limit=max_bytes.min(free/2);
+    if limit==0{return Err(Problem::transient("insufficient staging space"));}
+    let backend=SliceBackend::load_mirror_pinned(&repo_path.join("store")).map_err(|e|{
+        if e.0.downcast_ref::<io::Error>().is_some_and(|io|io.kind()==io::ErrorKind::Unsupported){Problem::permanent(e)}
+        else{Problem::transient(e)}
+    })?;
+    let store=Store::new(Box::new(backend),jj_core::signing::Signer::new(None,Vec::new()),merge_options);
+    if published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?!=(operation.clone(),Some(head.clone())){
+        return Err(Problem::superseded("selected published operation changed during pin"));
+    }
+    let id=CommitId::try_from_hex(head).ok_or_else(||Problem::permanent("invalid selected commit"))?;
+    let mut map=original.effective.clone();
+    let mut converter=Converter{store:&store,path:&stage,map:&mut map,
+        original:OriginalHistory::open(repo_path).map_err(Problem::classified)?,imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:Some(limit)};
+    let oid=converter.convert(&id).await.map_err(Problem::classified)?;
+    let counts=std::mem::take(&mut converter.counts);drop(converter);drop(store);
+    // Stage-only checks; destination is an alternate read source, never the
+    // staging output. An immutable map cache still prunes old native payloads.
+    map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+    output(&stage,&["fsck","--connectivity-only","--no-dangling",oid.as_str()]).map_err(Problem::classified)?;
+    if let Some(old)=&map.published{
+        if old!=oid.as_str()&&!git(&stage).args(["merge-base","--is-ancestor",old,oid.as_str()]).status().map_err(Problem::transient)?.success(){
+            return Err(Problem::permanent("Git ref would need a rewrite; no update allowed"));
+        }
+    }
+    let objects=stage_objects(&stage).map_err(Problem::classified)?;
+    // Publication starts here. Policy fence serializes actual local effects
+    // against enable/disable/configure and manual sync. No native pool lease,
+    // no source payload stream under this guard.
+    let _guard=lock(repo_path).map_err(Problem::transient)?;
+    let p=load_policy(repo_path).map_err(Problem::classified)?;
+    if !intent.authorized(&owner,&p)||outbox_at(repo_path).map_err(Problem::classified)?.as_ref()!=Some(intent){
+        return Err(Problem::superseded("policy or intent changed before destination effects"));
+    }
+    if published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?!=(operation.clone(),Some(head.clone())){
+        return Err(Problem::superseded("selected operation changed before destination effects"));
+    }
+    let live=snapshot(&intent.destination,&owner,&intent.bookmark).map_err(Problem::classified)?;
+    if live!=original{return Err(Problem::transient("destination receipt/ref changed during staging; retry"));}
+    if live.raw.is_none(){init_destination_atomic(&intent.destination,&owner,&intent.bookmark).map_err(Problem::transient)?;}
+    install_objects(&intent.destination,&objects).map_err(Problem::classified)?;
+    output(&intent.destination,&["fsck","--connectivity-only","--no-dangling",oid.as_str()]).map_err(Problem::transient)?;
+    // A new native operation during object installation leaves harmless
+    // content-addressed, unreferenced local objects, never a stale ref update.
+    if published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?!=(operation.clone(),Some(head.clone())){
+        return Err(Problem::superseded("selected operation changed during local installation"));
+    }
+    let refname=format!("refs/heads/{}",intent.bookmark);
+    if ref_target(&intent.destination,&refname).map_err(Problem::classified)?!=original.actual{
+        return Err(Problem::permanent("local Git ref diverged; no update allowed"));
+    }
+    let changed=map.published.as_deref()!=Some(oid.as_str());
+    if changed{
+        map.pending=Some(oid.as_str().to_owned());
+        map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+        durable_json(&intent.destination.join(MAP),&map).map_err(Problem::transient)?;
+        let old=map.published.as_deref().unwrap_or("0000000000000000000000000000000000000000");
+        // A command failure is uncertain: preserve pending receipt, reconcile
+        // exact actual ref on next observation/attempt, never force a rewrite.
+        output(&intent.destination,&["update-ref","--no-deref",&refname,oid.as_str(),old]).map_err(Problem::transient)?;
+        map.published=Some(oid.as_str().to_owned());map.pending=None;
+    }
+    map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+    durable_json(&intent.destination.join(MAP),&map).map_err(Problem::transient)?;
+    record_synced(repo_path,&p,operation,head.clone(),oid.as_str()).map_err(Problem::transient)?;
+    Ok(WorkerResult{state:if changed{"synced"}else{"unchanged"}.to_owned(),generation:p.generation,
+        native_head:Some(head.clone()),git_head:Some(oid.as_str().to_owned()),counts,failure:None})
+}
+fn record_failure(repo_path:&Path,obs:&Observation,intent:&Intent,problem:Problem)->Result<WorkerResult>{
+    if matches!(problem.class,FailureClass::Superseded){return Ok(result(obs,"superseded"));}
+    let _guard=lock(repo_path)?;
+    let p=load_policy(repo_path)?;
+    let owner=repo_path.canonicalize()?;
+    if !intent.authorized(&owner,&p)||outbox_at(repo_path)?.as_ref()!=Some(intent){return Ok(result(obs,"superseded"));}
+    let permanent=matches!(problem.class,FailureClass::Permanent);
+    let attempts=intent.failure.as_ref().map_or(1,|f|f.attempts.saturating_add(1));
+    let delay_ms=1000u64.saturating_mul(1u64<<attempts.saturating_sub(1).min(6)).min(60_000);
+    let failure=WorkerFailure{kind:if permanent{"permanent"}else{"transient"}.to_owned(),
+        message:problem.reason.chars().take(2048).collect(),attempts,
+        retry_at_ms:if permanent{None}else{Some(now_ms()?.saturating_add(delay_ms))}};
+    let mut failed=intent.clone();failed.state=if permanent{"permanent"}else{"retry"}.to_owned();failed.failure=Some(failure.clone());
+    failed.validate()?;durable_json(&repo_path.join(OUTBOX),&failed)?;
+    Ok(WorkerResult{state:failed.state,generation:p.generation,native_head:intent.native_head.clone(),git_head:None,counts:Counts::default(),failure:Some(failure)})
+}
+pub(crate) async fn run_once(repo_path:&Path,merge_options:jj_core::files::MergeOptions,max_bytes:u64,force_retry:bool)->Result<WorkerResult>{
+    if !(1..=MAX_STAGE_BYTES).contains(&max_bytes){return Err(invalid("worker max-stage-bytes outside 1..4TiB").into());}
+    let obs=observe(repo_path).await?;
+    let Some(intent)=obs.intent.as_ref()else{return Ok(result(&obs,&obs.state));};
+    let now=now_ms()?;
+    match intent.state.as_str(){
+        "blocked"|"synced"=>return Ok(result(&obs,&obs.state)),
+        "permanent" if !force_retry=>return Ok(result(&obs,"permanent")),
+        "retry" if !force_retry&&intent.failure.as_ref().and_then(|f|f.retry_at_ms).is_some_and(|at|at>now)=>return Ok(result(&obs,"retry_wait")),
+        _=>{}
+    }
+    match attempt(repo_path,intent,merge_options,max_bytes).await{
+        Ok(result)=>Ok(result),
+        Err(problem)=>record_failure(repo_path,&obs,intent,problem),
+    }
+}
 }
 
 #[cfg(test)]
