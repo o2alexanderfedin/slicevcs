@@ -129,17 +129,17 @@ fn local_object_dirs(destination:&Path)->Result<()>{
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct Snapshot{raw:Option<Map>,actual:Option<String>,effective:Map}
-fn snapshot(destination:&Path,owner:&Path,bookmark:&str)->Result<Snapshot>{
+fn snapshot(destination:&Path,owner:&Path,bookmark:&str,projection:&Projection)->Result<Snapshot>{
     parent_check(destination)?;
     match fs::symlink_metadata(destination){
-        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(Snapshot{raw:None,actual:None,effective:Map::empty(owner.to_owned(),bookmark.to_owned())}),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(Snapshot{raw:None,actual:None,effective:Map::empty(owner.to_owned(),bookmark.to_owned(),projection.clone())}),
         Err(e)=>return Err(e.into()),
         Ok(m) if !m.is_dir()=>return Err(invalid("mirror destination is no longer an actual directory").into()),
         Ok(_)=>{}
     }
     validate_destination(destination)?;local_object_dirs(destination)?;
     let raw:Map=read_json(&destination.join(MAP))?.ok_or_else(||invalid("existing destination is not an owned mirror"))?;
-    raw.validate(owner,bookmark)?;
+    raw.validate(owner,bookmark,projection)?;
     let actual=ref_target(destination,&format!("refs/heads/{bookmark}"))?;
     let mut effective=raw.clone();
     match &raw.pending{
@@ -165,11 +165,11 @@ fn init_stage(path:&Path,existing:bool,destination:&Path)->Result<()>{
     }
     Ok(())
 }
-fn init_destination_atomic(destination:&Path,owner:&Path,bookmark:&str)->Result<()>{
+fn init_destination_atomic(destination:&Path,owner:&Path,bookmark:&str,projection:&Projection)->Result<()>{
     let parent=destination.parent().ok_or_else(||invalid("missing destination parent"))?;
     let temp=tempfile::Builder::new().prefix(".slicevcs-mirror-empty-init-").tempdir_in(parent)?;
     let new=temp.path().join("repo");
-    open_destination(&new,owner,bookmark)?;
+    open_destination(&new,owner,bookmark,projection)?;
     // Git setup files and mapping were created in a private sibling. Make its
     // basic structure durable before a no-replace rename into the configured
     // destination. No payload is present in this initialization scratch.
@@ -262,7 +262,7 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
     let head=intent.native_head.as_ref().ok_or_else(||Problem::permanent("missing selected head"))?;
     let (operation,current)=published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?;
     if current.as_ref()!=Some(head){return Err(Problem::superseded("selected tip changed before staging"));}
-    let original=snapshot(&intent.destination,&owner,&intent.bookmark).map_err(Problem::classified)?;
+    let original=snapshot(&intent.destination,&owner,&intent.bookmark,&intent.projection).map_err(Problem::classified)?;
     let scratch=Scratch::acquire(repo_path,&owner).map_err(|e|{
         if e.downcast_ref::<io::Error>().is_some_and(|io|io.kind()==io::ErrorKind::WouldBlock){Problem::superseded(e)}else{Problem::classified(e)}
     })?;
@@ -284,13 +284,15 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
     }
     let id=CommitId::try_from_hex(head).ok_or_else(||Problem::permanent("invalid selected commit"))?;
     let mut map=original.effective.clone();
+    let imported=if intent.projection.filter().is_none(){OriginalHistory::open(repo_path).map_err(Problem::classified)?}else{None};
     let mut converter=Converter{store:&store,path:&stage,map:&mut map,
-        original:OriginalHistory::open(repo_path).map_err(Problem::classified)?,imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:Some(limit)};
+        original:imported,imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:Some(limit),
+        scan_remaining:Some(limit),projection_id:intent.projection.fingerprint()};
     let oid=converter.convert(&id).await.map_err(Problem::classified)?;
     let counts=std::mem::take(&mut converter.counts);drop(converter);drop(store);
     // Stage-only checks; destination is an alternate read source, never the
     // staging output. An immutable map cache still prunes old native payloads.
-    map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+    map.validate(&owner,&intent.bookmark,&intent.projection).map_err(Problem::classified)?;
     output(&stage,&["fsck","--connectivity-only","--no-dangling",oid.as_str()]).map_err(Problem::classified)?;
     if let Some(old)=&map.published{
         if old!=oid.as_str()&&!git(&stage).args(["merge-base","--is-ancestor",old,oid.as_str()]).status().map_err(Problem::transient)?.success(){
@@ -309,9 +311,9 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
     if published_target(repo_path,&intent.bookmark).await.map_err(Problem::transient)?!=(operation.clone(),Some(head.clone())){
         return Err(Problem::superseded("selected operation changed before destination effects"));
     }
-    let live=snapshot(&intent.destination,&owner,&intent.bookmark).map_err(Problem::classified)?;
+    let live=snapshot(&intent.destination,&owner,&intent.bookmark,&intent.projection).map_err(Problem::classified)?;
     if live!=original{return Err(Problem::transient("destination receipt/ref changed during staging; retry"));}
-    if live.raw.is_none(){init_destination_atomic(&intent.destination,&owner,&intent.bookmark).map_err(Problem::transient)?;}
+    if live.raw.is_none(){init_destination_atomic(&intent.destination,&owner,&intent.bookmark,&intent.projection).map_err(Problem::transient)?;}
     install_objects(&intent.destination,&objects).map_err(Problem::classified)?;
     output(&intent.destination,&["fsck","--connectivity-only","--no-dangling",oid.as_str()]).map_err(Problem::transient)?;
     // A new native operation during object installation leaves harmless
@@ -326,7 +328,7 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
     let changed=map.published.as_deref()!=Some(oid.as_str());
     if changed{
         map.pending=Some(oid.as_str().to_owned());
-        map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+        map.validate(&owner,&intent.bookmark,&intent.projection).map_err(Problem::classified)?;
         durable_json(&intent.destination.join(MAP),&map).map_err(Problem::transient)?;
         let old=map.published.as_deref().unwrap_or("0000000000000000000000000000000000000000");
         // A command failure is uncertain: preserve pending receipt, reconcile
@@ -334,7 +336,7 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
         output(&intent.destination,&["update-ref","--no-deref",&refname,oid.as_str(),old]).map_err(Problem::transient)?;
         map.published=Some(oid.as_str().to_owned());map.pending=None;
     }
-    map.validate(&owner,&intent.bookmark).map_err(Problem::classified)?;
+    map.validate(&owner,&intent.bookmark,&intent.projection).map_err(Problem::classified)?;
     durable_json(&intent.destination.join(MAP),&map).map_err(Problem::transient)?;
     record_synced(repo_path,&p,operation,head.clone(),oid.as_str()).map_err(Problem::transient)?;
     Ok(WorkerResult{state:if changed{"synced"}else{"unchanged"}.to_owned(),generation:p.generation,

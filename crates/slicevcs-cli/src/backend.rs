@@ -14,6 +14,12 @@ use chunk_store::{ChunkStore, Options};
 use slicefs::content;
 use slicefs_traits::ObjectKey;
 
+#[cfg(test)]
+thread_local!{
+    static FILE_READ_TRACE:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
+}
+#[cfg(test)]
+pub(crate) fn take_file_read_trace()->Vec<String>{FILE_READ_TRACE.with(|trace|std::mem::take(&mut *trace.borrow_mut()))}
 fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError {
     BackendError::Other(e.into())
 }
@@ -166,6 +172,7 @@ impl Backend for SliceBackend {
     fn concurrency(&self) -> usize { 1 }
 
     async fn read_file(&self, path: &RepoPath, id: &FileId) -> BackendResult<Pin<Box<dyn AsyncRead + Send>>> {
+        #[cfg(test)] FILE_READ_TRACE.with(|trace|trace.borrow_mut().push(id.hex()));
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
