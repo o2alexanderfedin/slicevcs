@@ -1,0 +1,57 @@
+name: Native Git mirror fixture
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'crates/slicevcs-cli/src/native_git.rs'
+      - 'crates/slicevcs-cli/src/git_import.rs'
+      - 'crates/slicevcs-cli/src/main.rs'
+      - 'tests/git_native_mirror.sh'
+      - 'tests/git_export_roundtrip.sh'
+      - '.github/workflows/native-git-mirror.yml'
+      - 'Cargo.lock'
+      - 'scripts/bootstrap.sh'
+permissions:
+  contents: read
+concurrency:
+  group: native-git-mirror-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  fixture:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: slicevcs
+          persist-credentials: false
+      - name: Native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make
+      - name: Verify pin and build and test real sources
+        working-directory: slicevcs
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          rustup show active-toolchain
+          bash scripts/bootstrap.sh --test
+          cargo build --locked -p slicevcs
+      - name: Independent local Git fixture
+        working-directory: slicevcs
+        run: |
+          set -euo pipefail
+          export BIN="$PWD/target/debug/slicevcs"
+          export WORKROOT="$RUNNER_TEMP/slicevcs-native-mirror"
+          mkdir -p "$WORKROOT"
+          "$BIN" --version
+          for packed in 0 1; do
+            PACKED_TREES="$packed" bash tests/git_export_roundtrip.sh
+            PACKED_TREES="$packed" bash tests/git_native_mirror.sh
+          done

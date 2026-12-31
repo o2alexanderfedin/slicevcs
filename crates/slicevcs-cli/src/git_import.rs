@@ -540,6 +540,127 @@ pub(crate) async fn export(repo:&Arc<ReadonlyRepo>,repo_path:&Path,destination:&
     Ok(())
 }
 
+
+// Per-selected-history original Git materialization for the native bridge.
+// Unlike frozen export this neither reads nor writes imported refs. In
+// particular, objects reachable only from unrelated refs are not exported.
+pub(crate) struct OriginalHistory {
+    manifest: Manifest,
+    raw: File,
+    commits: BTreeMap<CommitId, Oid>,
+}
+impl OriginalHistory {
+    pub(crate) fn open(repo_path: &Path) -> Result<Option<Self>> {
+        let path=repo_path.join("store").join(STORE_DIR);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),
+            Err(e)=>return Err(e.into()),
+            Ok(m) if !m.is_dir() || m.file_type().is_symlink()=>return Err(invalid("invalid import metadata directory").into()),
+            Ok(_)=>{}
+        }
+        match fs::symlink_metadata(path.join("INCOMPLETE")) {
+            Ok(_)=>return Err(invalid("incomplete import").into()),
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.into()),
+        }
+        let manifest_file=File::open(path.join("manifest.json"))?;
+        if manifest_file.metadata()?.len()>MAX_METADATA{return Err(invalid("import manifest too large").into())}
+        let manifest:Manifest=serde_json::from_reader(manifest_file)?;
+        if manifest.schema!=1{return Err(invalid("unknown import schema").into())}
+        let raw=File::open(path.join("metadata.bin"))?;
+        let len=raw.metadata()?.len();
+        if len>MAX_METADATA{return Err(invalid("import metadata too large").into())}
+        let mut offset=0u64;
+        let mut commits=BTreeMap::new();
+        for(name,r)in &manifest.objects{
+            let oid=Oid::parse(name)?;
+            if r.kind=="blob"{
+                file_id(r)?;
+                if r.raw_offset.is_some(){return Err(invalid("unexpected blob metadata").into())}
+            }else{
+                if !matches!(r.kind.as_str(),"tree"|"commit"|"tag") || r.raw_offset!=Some(offset){
+                    return Err(invalid("invalid imported metadata record").into())
+                }
+                offset=offset.checked_add(r.size).filter(|&v|v<=len).ok_or_else(||invalid("invalid imported metadata bounds"))?;
+                if r.kind=="commit" && commits.insert(commit_id(r)?,oid).is_some(){
+                    return Err(invalid("ambiguous native-to-original Git commit identity").into());
+                }
+            }
+        }
+        if offset!=len{return Err(invalid("trailing imported metadata").into())}
+        Ok(Some(Self{manifest,raw,commits}))
+    }
+    pub(crate) fn contains(&self,id:&CommitId)->bool{self.commits.contains_key(id)}
+    /// Export the original commit and tree bytes, preserving original SHA-1
+    /// even for annotated headers/signatures. Parents have already been
+    /// materialized by the native bridge. Do not emit tags or other refs.
+    /// Validate original metadata against native typed objects before writing.
+    pub(crate) async fn materialize_commit(&mut self,store:&Arc<Store>,destination:&Path,
+        id:&CommitId,native_commit:&backend::Commit,parents:&[Oid],tree_cache:&mut BTreeSet<Oid>,
+        file_map:&mut BTreeMap<String,String>, symlink_map:&mut BTreeMap<String,String>)->Result<Oid>{
+        let oid=self.commits.get(id).ok_or_else(||invalid("unmapped imported commit"))?.clone();
+        let commit_raw=self.read_raw(&oid)?;
+        if &expected_commit(store,&oid,&commit_raw,&self.manifest.objects)?!=native_commit{
+            return Err(invalid("preserved commit differs from native commit").into());
+        }
+        let fields=parse_commit(&commit_raw)?;
+        if fields.parents.as_slice()!=parents{return Err(invalid("original parent OIDs mismatch").into())}
+        let mut todo=vec![fields.tree];
+        while let Some(tree)=todo.pop(){
+            if !tree_cache.insert(tree.clone()){continue;}
+            if tree_cache.len()>1_000_000{return Err(invalid("imported tree count limit exceeded").into())}
+            let raw=self.read_raw(&tree)?;
+            let items=parse_tree(&raw)?;
+            let expected=expected_tree(&items,&self.manifest.objects)?;
+            let expected_id=tree_id(record(&self.manifest.objects,&tree)?)?;
+            if expected_id.as_bytes()!=&jj_core::content_hash::blake2b_hash(&expected)[..]{return Err(invalid("imported native tree identity mismatch").into())}
+            let native=store.get_tree(RepoPathBuf::root(),&expected_id).await?;
+            if native.data()!=&expected{return Err(invalid("preserved original tree differs from native tree").into())}
+            for item in items{
+                match item.mode{
+                    0o40000=>todo.push(item.oid),
+                    0o160000=>{}, // Opaque external gitlink, never dereference.
+                    _=>{
+                        let r=record(&self.manifest.objects,&item.oid)?;
+                        let native_file=file_id(r)?;
+                        if file_map.get(&native_file.hex()).map(String::as_str)!=Some(item.oid.as_str()){
+                            let mut reader=store.read_file(RepoPath::root(),&native_file).await?;
+                            export_object(destination,&item.oid,"blob",r.size,&mut reader).await?;
+                            file_map.insert(native_file.hex(),item.oid.as_str().to_owned());
+                        }
+                        if item.mode==0o120000 {
+                            let sid=SymlinkId::try_from_hex(r.symlink.as_deref().ok_or_else(||invalid("missing symlink ID"))?)
+                                .ok_or_else(||invalid("invalid symlink ID"))?;
+                            let target=store.read_symlink(RepoPath::root(),&sid).await?;
+                            if target.len() as u64!=r.size || r.size>MAX_SYMLINK{
+                                return Err(invalid("preserved original symlink length mismatch").into());
+                            }
+                            let mut reader=futures::io::Cursor::new(target.into_bytes());
+                            export_object(destination,&item.oid,"blob",r.size,&mut reader).await?;
+                            symlink_map.insert(sid.hex(),item.oid.as_str().to_owned());
+                        }
+                    }
+                }
+            }
+            let size=raw.len() as u64;
+            let mut reader=futures::io::Cursor::new(raw);
+            export_object(destination,&tree,"tree",size,&mut reader).await?;
+        }
+        let size=commit_raw.len() as u64;
+        let mut reader=futures::io::Cursor::new(commit_raw);
+        export_object(destination,&oid,"commit",size,&mut reader).await?;
+        Ok(oid)
+    }
+    fn read_raw(&mut self,oid:&Oid)->Result<Vec<u8>>{
+        let r=record(&self.manifest.objects,oid)?;
+        let offset=r.raw_offset.ok_or_else(||invalid("missing original metadata"))?;
+        let mut bytes=vec![0;usize::try_from(r.size)?];
+        self.raw.seek(SeekFrom::Start(offset))?;
+        self.raw.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests{
   use super::*;

@@ -8,6 +8,7 @@ mod store_format;
 mod pool;
 mod git_source;
 mod git_import;
+mod native_git;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
@@ -34,6 +35,8 @@ enum Command {
     VerifyGitImport { source: std::path::PathBuf },
     /// Reconstruct a frozen imported SHA-1 mirror into a new bare Git repository.
     ExportGit { destination: std::path::PathBuf, #[arg(long)] imported_history_only: bool },
+    /// Configure and explicitly sync a local Git projection of a published bookmark.
+    Mirror { #[command(subcommand)] command: MirrorCommand },
     /// Add a projected workspace; writable staging requires explicit opt-in.
     ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
     /// Stage an entire regular file from a local source into a writable projection.
@@ -89,6 +92,19 @@ enum Command {
     OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64> },
 }
 
+#[derive(clap::Subcommand, Clone, Debug)]
+enum MirrorCommand {
+    /// Select a new local bare destination; does not sync or push.
+    Configure { destination: std::path::PathBuf, #[arg(long)] bookmark: String },
+    /// Show policy and configuration; enabled by default, unconfigured is inert.
+    Status,
+    /// Disable mirroring without deleting mirror history.
+    Disable,
+    /// Enable mirroring (still inert until configured).
+    Enable,
+    /// Manually update the explicitly configured local published bookmark.
+    Sync,
+}
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
     use jj_cli::command_error::user_error;
     use jj_lib::{backend::TreeValue, repo::Repo as _};
@@ -147,6 +163,26 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 return Err(user_error("Not a native SliceVCS repository"));
             }
             git_import::export(&repo,workspace.repo_path(),&helper.cwd().join(destination)).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::Mirror { command } => {
+            let workspace=helper.load_workspace()?;
+            let loader=workspace.repo_loader();
+            if loader.store().backend_impl::<SliceBackend>().is_none(){
+                return Err(user_error("Not a native SliceVCS repository"));
+            }
+            let repo_path=workspace.repo_path();
+            let value=match command {
+                MirrorCommand::Configure{destination,bookmark} =>
+                    serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark).map_err(user_error)?),
+                MirrorCommand::Status=>serde_json::to_value(native_git::status(repo_path).map_err(user_error)?),
+                MirrorCommand::Disable=>serde_json::to_value(native_git::set_enabled(repo_path,false).map_err(user_error)?),
+                MirrorCommand::Enable=>serde_json::to_value(native_git::set_enabled(repo_path,true).map_err(user_error)?),
+                MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),
+            }.map_err(user_error)?;
+            let mut writer=ui.stdout_formatter();
+            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::ProjectAdd { destination, name, writable } => {
