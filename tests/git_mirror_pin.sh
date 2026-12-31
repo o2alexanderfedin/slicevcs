@@ -3,7 +3,14 @@
 # and bookmark publication proceed. No FUSE, remote, or live user data.
 set -euo pipefail
 : "${BIN:?exact slicevcs binary}" "${WORKROOT:?isolated scratch}"
-base="$WORKROOT/git-mirror-pin-${PACKED_TREES:-0}"
+# Explicit fixture choice only: a hosted scratch directory can be overlayfs.
+# Run the small pin fixture on kernel-local tmpfs in that case. Production
+# pinning never falls back to another source filesystem.
+case "$(stat -f -c %t "$WORKROOT")" in
+  ef53|58465342|9123683e|2fc12fc1|f2f52010|1021994) base="$WORKROOT/git-mirror-pin-${PACKED_TREES:-0}" ;;
+  *) base=$(mktemp -d /dev/shm/slicevcs-pin-fixture-XXXXXXXX)
+     trap 'rm -rf -- "$base"' EXIT ;;
+esac
 mkdir -p "$base/config"
 export JJ_USER=SliceVCS-Test JJ_EMAIL=test@example.invalid JJ_CONFIG_DIR="$base/config"
 mode=()

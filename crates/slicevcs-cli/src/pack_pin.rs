@@ -15,6 +15,7 @@ impl Drop for PackPin{
         // Only this process holds the pin-root lock while deleting its own
         // private active directory. Failure leaves a recoverable owned orphan.
         let _=fs::remove_dir_all(&self.active);
+        let _=self._guard.unlock();
     }
 }
 fn invalid(s:impl Into<String>)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s.into())}
@@ -28,10 +29,44 @@ fn identity(path:&Path,dir:bool)->io::Result<(u64,u64,u64)>{
     if if dir{!m.is_dir()}else{!m.is_file()}{return Err(invalid("unexpected pin source type (symlinks refused)"));}
     Ok((m.dev(),m.ino(),m.len()))
 }
+
+// Do not infer locality from a successful hardlink alone (NFS/SMB can also
+// hardlink). This first qualified implementation is Linux only; fail closed
+// on FUSE, overlayfs (unknown backing), network and unknown filesystem types.
+#[cfg(target_os="linux")]
+fn allowed_local_magic(magic:u64)->bool{
+    matches!(magic,
+        0x0000EF53 | // ext2/ext3/ext4
+        0x58465342 | // XFS
+        0x9123683E | // Btrfs
+        0x2FC12FC1 | // ZFS
+        0xF2F52010 | // F2FS
+        0x01021994   // tmpfs (volatile, test/dev only)
+    )
+}
+#[cfg(target_os="linux")]
+fn require_local_fs(path:&Path)->io::Result<()>{
+    use std::os::fd::AsRawFd;
+    let file=File::open(path)?;
+    let mut stat=std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs writes a statfs struct to the valid out pointer on
+    // success; the opened directory fd stays alive across the call.
+    let result=unsafe{libc::fstatfs(file.as_raw_fd(),stat.as_mut_ptr())};
+    if result!=0{return Err(io::Error::last_os_error());}
+    let stat=unsafe{stat.assume_init()};
+    let magic=(stat.f_type as u64)&0xffff_ffff;
+    if !allowed_local_magic(magic){return Err(io::Error::new(io::ErrorKind::Unsupported,format!("unsupported pack pin filesystem 0x{magic:x}; need a qualified local Linux filesystem")));}
+    Ok(())
+}
+#[cfg(all(unix,not(target_os="linux")))]
+fn require_local_fs(_path:&Path)->io::Result<()>{
+    Err(io::Error::new(io::ErrorKind::Unsupported,"local pack pins are not qualified on this operating system"))
+}
 #[cfg(unix)]
 fn owner_of(source:&Path)->io::Result<Owner>{
     if source.canonicalize()?.as_path()!=source{return Err(invalid("source depot moved or redirected"));}
     let (device,inode,_)=identity(source,true)?;
+    require_local_fs(source)?;
     Ok(Owner{schema:1,source:source.to_path_buf(),device,inode})
 }
 fn write_owner(path:&Path,owner:&Owner)->io::Result<()>{
@@ -103,7 +138,7 @@ fn acquire_root(source:&Path,owner:&Owner)->io::Result<(PathBuf,File)>{
         Err(e)=>return Err(e),
     }
     let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
-    lock.try_lock().map_err(|_|io::Error::other("pack pin already active; retry later"))?;
+    lock.try_lock().map_err(|e|io::Error::other(format!("pack pin already active or unavailable; retry later: {e:?}")))?;
     valid_owner(&root.join(OWNER),owner)?;
     Ok((root,lock))
 }
@@ -156,12 +191,20 @@ impl PackPin{
         Ok(pin)
     }
 }
-#[cfg(all(test,unix))]
+#[cfg(all(test,target_os="linux"))]
 mod tests{
     use super::*;
     #[test]
+    fn local_fs_allowlist_rejects_remote_and_unknown(){
+        for magic in [0x6969,0xFF534D42,0x65735546,0x794c7630,0]{assert!(!allowed_local_magic(magic));}
+        for magic in [0xEF53,0x58465342,0x9123683E,0x2FC12FC1,0xF2F52010,0x01021994]{assert!(allowed_local_magic(magic));}
+    }
+    #[test]
     fn hardlink_retains_bytes_after_original_unlink_and_refuses_second_pin(){
-        let temp=tempfile::tempdir().unwrap();let src=temp.path().join("chunks");
+        // Fixture-only explicit alternative; product never falls back to
+        // a different filesystem. Some hosted build scratch is overlayfs.
+        let parent=if require_local_fs(&std::env::temp_dir()).is_ok(){std::env::temp_dir()}else{PathBuf::from("/dev/shm")};
+        let temp=tempfile::tempdir_in(parent).unwrap();let src=temp.path().join("chunks");
         fs::create_dir_all(src.join("pack/ab")).unwrap();
         let key=format!("00ab{}","0".repeat(62));
         let pack=src.join("pack/ab").join(&key);
@@ -175,6 +218,7 @@ mod tests{
         assert_eq!(fs::read(&linked).unwrap(),b"immutable fixture");
         drop(pinned);
         assert!(!linked.exists());
-        assert!(PackPin::acquire(&src).is_ok());
+        let again=PackPin::acquire(&src).expect("reacquire after first pin fully dropped and original removed");
+        drop(again);
     }
 }
