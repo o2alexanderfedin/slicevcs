@@ -268,7 +268,13 @@ retired=json.loads(remote("outbox").stdout)["journal"]["retired_uncertain"]
 assert retired and retired[-1]["state"]=="superseded_uncertain"
 # A source-filter local mirror needs an explicitly rebound remote. Receiver
 # must include only selected projected ref; never send old full binary.
-call("mirror","configure",str(source),"--bookmark","main","--mode","source","--include","src")
+# Explicitly selected benign non-source build input is part of build closure.
+# Remove the binary now; old history must not leak it to the new projection.
+pathlib.Path("build-inputs").mkdir();pathlib.Path("build-inputs/version.txt").write_text("intended-v1\n")
+pathlib.Path("src/verify.c").write_text('#ifndef BUILD_MARKER\n#error required build input is missing\n#endif\n#include <stdio.h>\nint main(void){puts(BUILD_MARKER);return 0;}\n')
+pathlib.Path("private.bin").unlink()
+publish(11)
+call("mirror","configure",str(source),"--bookmark","main","--mode","source","--include","src","--include","build-inputs")
 GS=local_sync(source)
 assert send()["state"]=="needs_reconfigure" and remote_oid(second)==GK
 local_config(source_receiver,"refs/heads/source")
@@ -290,6 +296,28 @@ assert local_config(source_receiver,"refs/heads/source")["generation"]>prior_gen
 assert send()["state"]=="delivered"
 assert remote_oid(old_receiver,"refs/heads/source")==GS and remote_oid(source_receiver,"refs/heads/source")==GS
 assert not refs(wrong)
+# Record immutable intended SHA; move the remote branch BEFORE CI checkout.
+# A fresh transported clone must build at that exact SHA, not the newer tip.
+intended=GS
+pathlib.Path("build-inputs/version.txt").write_text("new-tip-v2\n")
+publish(12);advanced=local_sync(source)
+assert advanced!=intended and send()["state"]=="delivered"
+assert remote_oid(source_receiver,"refs/heads/source")==advanced
+clean=root/"clean-ci-checkout"
+subprocess.run([realgit,"clone","--no-local","--no-checkout","--single-branch","--branch","source",str(source_receiver),str(clean)],check=True,capture_output=True,timeout=20)
+def ci_git(*args,check=True):
+    return subprocess.run([realgit,"-C",str(clean),*args],check=check,capture_output=True,timeout=20)
+assert ci_git("rev-parse","origin/source").stdout.decode().strip()==advanced
+ci_git("checkout","--detach",intended)
+assert ci_git("rev-parse","HEAD").stdout.decode().strip()==intended
+assert not (clean/"private.bin").exists() and ci_git("cat-file","-e",blob,check=False).returncode!=0
+assert ci_git("rev-parse","--is-shallow-repository").stdout.strip()==b"false"
+artifact=root/"ci-build"
+marker=(clean/"build-inputs/version.txt").read_text().strip();assert marker=="intended-v1"
+subprocess.run(["cc","-std=c11","-Wall","-Werror",'-DBUILD_MARKER="'+marker+'"',str(clean/"src/verify.c"),"-o",str(artifact)],check=True,capture_output=True,timeout=20)
+assert subprocess.run([str(artifact)],check=True,capture_output=True,timeout=10).stdout==b"intended-v1\n"
+assert ci_git("rev-parse","HEAD").stdout.decode().strip()==intended
+print("GIT_MIRROR_CI_EXACT_SHA_PASS pooled="+pooled)
 assert "DO_NOT_LOG_TEST_TOKEN" not in journal.read_text()
 print("GIT_MIRROR_REMOTE_TRANSPORT_PASS pooled="+pooled)
 PY
