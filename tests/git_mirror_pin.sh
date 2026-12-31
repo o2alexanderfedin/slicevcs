@@ -12,6 +12,7 @@ case "$(stat -f -c %t "$WORKROOT")" in
      trap 'rm -rf -- "$base"' EXIT ;;
 esac
 mkdir -p "$base/config"
+echo "PACK_PIN_FIXTURE_FS $(stat -f -c %T "$base")"
 export JJ_USER=SliceVCS-Test JJ_EMAIL=test@example.invalid JJ_CONFIG_DIR="$base/config"
 mode=()
 if [[ "${PACKED_TREES:-0}" == 1 ]]; then mode+=(--packed-trees); fi
@@ -26,7 +27,7 @@ for pooled in 0 1; do
   cd "$root/native"
   "$BIN" init-slice "${mode[@]}" "${flags[@]}"
   python3 - "$BIN" "$root" "$pooled" <<'PY'
-import json,os,pathlib,select,subprocess,sys
+import array,fcntl,json,os,pathlib,select,subprocess,sys,termios,time
 binary,root,pooled=sys.argv[1:]
 root=pathlib.Path(root)
 active=(root/"pool" if pooled=="1" else pathlib.Path(".jj/repo/store"))/".slicevcs-mirror-pack-pin-v1/active"
@@ -54,6 +55,19 @@ def launch(s):
     first=os.read(proc.stdout.fileno(),1)
     assert first, (proc.poll(),proc.stderr.read().decode())
     assert active.is_dir(),"private pin disappeared before payload was streamed"
+    # Deterministic full-pipe barrier: payload exceeds pipe capacity and no
+    # more bytes are consumed until the native writer has published.
+    fd=proc.stdout.fileno()
+    until=time.monotonic()+15
+    while True:
+        capacity=fcntl.fcntl(fd,fcntl.F_GETPIPE_SZ)
+        queued=array.array("i",[0])
+        fcntl.ioctl(fd,termios.FIONREAD,queued,True)
+        assert len(a)>capacity+1,"fixture payload must exceed actual pipe capacity"
+        assert proc.poll() is None,"reader exited before stalled-pipe barrier"
+        if queued[0]>=capacity-1:break
+        assert time.monotonic()<until,(queued[0],capacity,"reader never filled pipe")
+        time.sleep(.01)
     return proc,first
 A=put(a,"A")
 call("bookmark","create","main","-r",A)
