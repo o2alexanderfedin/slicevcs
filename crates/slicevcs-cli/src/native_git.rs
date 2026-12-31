@@ -40,13 +40,15 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[serde(deny_unknown_fields)]
 struct Policy {
     schema: u32,
+    #[serde(default)]
+    generation: u64,
     enabled: bool,
     destination: Option<PathBuf>,
     bookmark: Option<String>,
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { schema: 1, enabled: true, destination: None, bookmark: None }
+        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None }
     }
 }
 impl Policy {
@@ -60,6 +62,10 @@ impl Policy {
         if let Some(bookmark) = &self.bookmark { crate::ref_publication::check_name(bookmark)?; }
         Ok(())
     }
+    fn advance(&mut self)->Result<()> {
+        self.generation=self.generation.checked_add(1).ok_or_else(||invalid("mirror policy generation exhausted"))?;
+        Ok(())
+    }
     fn state(&self) -> &'static str {
         if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else { "configured" }
     }
@@ -69,6 +75,7 @@ impl Policy {
 pub(crate) struct Status {
     enabled: bool,
     configured: bool,
+    generation: u64,
     state: &'static str,
     destination: Option<PathBuf>,
     bookmark: Option<String>,
@@ -77,7 +84,7 @@ pub(crate) struct Status {
 }
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
-        Self { enabled: p.enabled, configured: p.destination.is_some(), state: p.state(),
+        Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
             destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false }
     }
 }
@@ -120,8 +127,7 @@ pub(crate) fn status(repo_path:&Path)->Result<Status>{Ok(load_policy(repo_path)?
 pub(crate) fn set_enabled(repo_path:&Path,enabled:bool)->Result<Status>{
     let _guard=lock(repo_path)?;
     let mut p=load_policy(repo_path)?;
-    p.enabled=enabled;
-    durable_json(&repo_path.join(POLICY),&p)?;
+    if p.enabled!=enabled {p.advance()?;p.enabled=enabled;durable_json(&repo_path.join(POLICY),&p)?;}
     Ok(p.into())
 }
 pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String)->Result<Status>{
@@ -148,9 +154,12 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     }
     validate_ref_name(&bookmark)?;
     let mut p=load_policy(repo_path)?;
-    p.destination=Some(destination);
-    p.bookmark=Some(bookmark);
-    durable_json(&repo_path.join(POLICY),&p)?;
+    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) {
+        p.advance()?;
+        p.destination=Some(destination);
+        p.bookmark=Some(bookmark);
+        durable_json(&repo_path.join(POLICY),&p)?;
+    }
     Ok(p.into())
 }
 
@@ -548,8 +557,141 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
         map.validate(&owner,bookmark)?;
         durable_json(&destination.join(MAP),&map)?;
     }
+    // Reconcile a completed manual effect with the durable observer. A crash
+    // before this write is retried via the existing checked local ref receipt.
+    record_synced(repo_path,&p,repo.operation().id().hex(),head.hex(),oid.as_str())?;
     Ok(SyncStatus{state:if changed{"synced"}else{"unchanged"},enabled:true,configured:true,
         native_head:Some(head.hex()),git_head:Some(oid.as_str().to_owned()),counts})
+}
+
+// The selected head, not every transient working-copy operation, is the durable
+// intent. No remote effect or payload read is performed by this observer.
+const OUTBOX: &str = "git-mirror-outbox-v1.json";
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Intent {
+    schema:u32, generation:u64, owner:PathBuf, destination:PathBuf, bookmark:String,
+    operation:String, native_head:Option<String>, state:String, git_head:Option<String>,
+}
+fn hex_len(s:&str,n:usize)->bool{s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+impl Intent {
+    fn new(owner:PathBuf,p:&Policy,operation:String,native_head:Option<String>,state:&str,git_head:Option<String>)->Result<Self>{
+        let i=Self{schema:1,generation:p.generation,owner,destination:p.destination.clone().ok_or_else(||invalid("missing mirror destination"))?,
+            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head};
+        i.validate()?;Ok(i)
+    }
+    fn validate(&self)->Result<()>{
+        if self.schema!=1||!self.owner.is_absolute()||!self.destination.is_absolute()||
+            !hex_len(&self.operation,128)||self.native_head.as_ref().is_some_and(|id|!hex_len(id,128)) {
+            return Err(invalid("invalid mirror outbox record").into());
+        }
+        crate::ref_publication::check_name(&self.bookmark)?;
+        match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref()){
+            ("pending",Some(_),None)|("blocked",None,None)=>(),
+            ("synced",Some(_),Some(oid))=>{Oid::parse(oid)?;},
+            _=>return Err(invalid("inconsistent mirror outbox record").into()),
+        }
+        Ok(())
+    }
+    fn authorized(&self,owner:&Path,p:&Policy)->bool{
+        p.enabled && self.owner==owner && self.generation==p.generation &&
+        Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref()
+    }
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct Observation{
+    state:String, generation:u64, intent:Option<Intent>,
+    // This is not a projection or a transport worker.
+    sender_supported:bool,
+}
+fn outbox_at(repo_path:&Path)->Result<Option<Intent>>{
+    let value=read_json::<Intent>(&repo_path.join(OUTBOX))?;
+    if let Some(i)=&value{i.validate()?;}
+    Ok(value)
+}
+fn observation(p:&Policy,owner:&Path,i:Option<Intent>)->Observation{
+    let state=if !p.enabled || p.destination.is_none(){p.state().to_owned()}
+        else if let Some(i)=&i {if i.authorized(owner,p){i.state.clone()}else{"superseded".to_owned()}}
+        else{"unobserved".to_owned()};
+    Observation{state,generation:p.generation,intent:i.filter(|i|i.authorized(owner,p)),sender_supported:false}
+}
+pub(crate) fn outbox_status(repo_path:&Path)->Result<Observation>{
+    let p=load_policy(repo_path)?;
+    let owner=repo_path.canonicalize()?;
+    Ok(observation(&p,&owner,outbox_at(repo_path)?))
+}
+fn type_marker(path:&Path,expected:&str)->Result<()>{
+    if !fs::symlink_metadata(path)?.is_dir() || !fs::symlink_metadata(path.join("type"))?.is_file(){
+        return Err(invalid("unsupported operation metadata store layout").into());
+    }
+    let mut actual=String::new();
+    File::open(path.join("type"))?.take((expected.len()+1) as u64).read_to_string(&mut actual)?;
+    if actual!=expected{return Err(invalid("unsupported operation metadata store type").into());}
+    Ok(())
+}
+async fn published_target(repo_path:&Path,bookmark:&str)->Result<(String,Option<String>)>{
+    use jj_core::{backend::Backend, op_heads_store::OpHeadsStore,op_store::{OpStore,RootOperationData}};
+    use jj_simple_stores::{simple_backend::SimpleBackend,simple_op_heads_store::SimpleOpHeadsStore,simple_op_store::SimpleOpStore};
+    let store_path=repo_path.join("store");
+    crate::store_format::validate_mode(&store_path)?;
+    type_marker(&store_path,SliceBackend::NAME)?;
+    // SimpleBackend::load at the pinned JJ revision only constructs paths and
+    // constant IDs. Never instantiate SliceBackend or any chunk/index front.
+    let simple=SimpleBackend::load(&store_path);
+    let heads_path=repo_path.join("op_heads");
+    let operations_path=repo_path.join("op_store");
+    type_marker(&heads_path,SimpleOpHeadsStore::NAME)?;
+    type_marker(&operations_path,SimpleOpStore::NAME)?;
+    for path in [heads_path.join("heads"),operations_path.join("operations"),operations_path.join("views")]{
+        if !fs::symlink_metadata(path)?.is_dir(){return Err(invalid("incomplete operation metadata layout").into());}
+    }
+    let heads=SimpleOpHeadsStore::load(&heads_path);
+    let operations=SimpleOpStore::load(&operations_path,RootOperationData{root_commit_id:simple.root_commit_id().clone()});
+    // Short operation-head lock only, no native pool lease. Read exactly the
+    // immutable view pointed to by the single published operation, recheck
+    // pointer under lock, then release before the durable outbox write.
+    let _guard=heads.lock().await?;
+    let before=heads.get_op_heads().await?;
+    let [head]=before.as_slice() else{return Err(invalid("multiple or missing operation heads; retry after explicit resolution").into());};
+    if head.as_bytes().len()!=operations.root_operation_id().as_bytes().len(){return Err(invalid("invalid operation generation").into());}
+    let operation=operations.read_operation(head).await?;
+    let view=operations.read_view(&operation.view_id).await?;
+    let target=view.local_bookmarks.iter().find(|(name,_)|name.as_str()==bookmark)
+        .and_then(|(_,target)|target.as_resolved()).and_then(|id|id.as_ref())
+        .filter(|id|*id!=simple.root_commit_id() && !view.wc_commit_ids.values().any(|wc|wc==*id))
+        .map(|id|id.hex());
+    if heads.get_op_heads().await?!=before{return Err(invalid("operation changed during observation; retry").into());}
+    Ok((head.hex(),target))
+}
+pub(crate) async fn observe(repo_path:&Path)->Result<Observation>{
+    let initial=load_policy(repo_path)?;
+    let owner=repo_path.canonicalize()?;
+    // No lock, outbox, operation read or destination access for inert policy.
+    if !initial.enabled||initial.destination.is_none(){return Ok(observation(&initial,&owner,None));}
+    let _guard=lock(repo_path)?;
+    let p=load_policy(repo_path)?;
+    if !p.enabled||p.destination.is_none(){return Ok(observation(&p,&owner,None));}
+    let old=outbox_at(repo_path)?;
+    let (operation,head)=published_target(repo_path,p.bookmark.as_deref().ok_or_else(||invalid("missing bookmark"))?).await?;
+    // Unchanged head across unrelated operations preserves successful receipt
+    // and stable intent IDs. A removed/conflicted/WC target is blocked and
+    // supersedes any prior pending target. Observations are coalesced, not a
+    // promise to mirror every transient operation or abandoned revision.
+    if let Some(previous)=old.as_ref(){
+        if previous.authorized(&owner,&p) && previous.native_head==head {
+            return Ok(observation(&p,&owner,old));
+        }
+    }
+    let state=if head.is_some(){"pending"}else{"blocked"};
+    let i=Intent::new(owner.clone(),&p,operation,head,state,None)?;
+    durable_json(&repo_path.join(OUTBOX),&i)?;
+    Ok(observation(&p,&owner,Some(i)))
+}
+fn record_synced(repo_path:&Path,p:&Policy,operation:String,native_head:String,oid:&str)->Result<()>{
+    let owner=repo_path.canonicalize()?;
+    let i=Intent::new(owner,p,operation,Some(native_head),"synced",Some(oid.to_owned()))?;
+    if outbox_at(repo_path)?.as_ref()!=Some(&i){durable_json(&repo_path.join(OUTBOX),&i)?;}
+    Ok(())
 }
 
 #[cfg(test)]
