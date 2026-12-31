@@ -105,7 +105,7 @@ fn parent_check(destination:&Path)->Result<()>{
 fn real_dir(path:&Path)->Result<()>{
     if !fs::symlink_metadata(path)?.is_dir(){return Err(invalid("non-directory/symlink Git object path").into());}Ok(())
 }
-fn local_object_dirs(destination:&Path)->Result<()>{
+pub(super) fn local_object_dirs(destination:&Path)->Result<()>{
     real_dir(&destination.join("objects"))?;
     for name in ["info","pack"]{real_dir(&destination.join("objects").join(name))?;}
     // The alternate must not walk symlinked shards or object files. Current

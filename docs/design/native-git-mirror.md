@@ -48,3 +48,5 @@ Fixture `tests/git_mirror_observer.sh` exercises both legacy/packed pooled modes
 See [supervised local worker](local-mirror-worker.md) for the staged effect path. The observer remains pure (no payload/Git effects). Worker behavior is a separately qualified experimental candidate; no implicit service installation, remote push, native GC or source-only projection is claimed.
 
 See [source-only projection](source-mirror-projection.md) for the separately opt-in, versioned path-history filter candidate. Full mode remains default; no raw imported SHA/signature claim is carried into filtered history, and a new distinct owned destination is required.
+
+See [scoped optional remote transport](scoped-git-remote-transport.md) for the separate explicit endpoint/ref, user-side credential policy and independently supervised transport candidate. Local/source projections do not infer a remote or claim real GitHub continuity.

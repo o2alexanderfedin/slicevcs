@@ -95,8 +95,25 @@ enum Command {
 
 #[derive(clap::ValueEnum,Clone,Copy,Debug,PartialEq,Eq)]
 enum MirrorMode{Full,Source}
+#[cfg(target_os="linux")]
+#[derive(clap::Subcommand,Clone,Debug)]
+enum RemoteMirrorCommand{
+    /// Explicitly authorize one endpoint/ref; no connection is made by configure.
+    Configure { #[arg(long)] url:Option<String>,#[arg(long)] local_path:Option<std::path::PathBuf>,
+        #[arg(long="ref")] reference:String,#[arg(long)] credential_helper:Option<std::path::PathBuf> },
+    Status,
+    Enable,
+    Disable,
+    Outbox,
+    /// Independently supervised scoped remote worker; never chooses an endpoint.
+    Worker { #[arg(long)] once:bool,#[arg(long)] retry:bool,
+        #[arg(long,default_value_t=1000)] interval_ms:u64,#[arg(long,default_value_t=120)] timeout_secs:u64 },
+}
 #[derive(clap::Subcommand, Clone, Debug)]
 enum MirrorCommand {
+    /// Configure or operate an explicitly authorized scoped remote transport.
+    #[cfg(target_os="linux")]
+    Remote { #[command(subcommand)] command:RemoteMirrorCommand },
     /// Select a new local bare destination; does not sync or push.
     Configure { destination:std::path::PathBuf,#[arg(long)] bookmark:String,
         #[arg(long,value_enum,default_value_t=MirrorMode::Full)] mode:MirrorMode,
@@ -184,6 +201,42 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             Ok(())
         }
         Command::Mirror { command } => {
+            #[cfg(target_os="linux")]
+            if let MirrorCommand::Remote{command:remote}=&command {
+                use native_git::remote as transport;
+                if !helper.is_at_head_operation(){return Err(user_error("Remote mirror requires current published operations"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                let value=match remote{
+                    RemoteMirrorCommand::Configure{url,local_path,reference,credential_helper}=>{
+                        let local=local_path.as_ref().map(|p|helper.cwd().join(p));
+                        let credential=credential_helper.as_ref().map(|p|helper.cwd().join(p));
+                        serde_json::to_value(transport::configure(&repo_path,url.as_deref(),local.as_deref(),reference.clone(),credential.as_deref()).map_err(user_error)?)
+                    }
+                    RemoteMirrorCommand::Status=>serde_json::to_value(transport::status(&repo_path).map_err(user_error)?),
+                    RemoteMirrorCommand::Enable=>serde_json::to_value(transport::set_enabled(&repo_path,true).map_err(user_error)?),
+                    RemoteMirrorCommand::Disable=>serde_json::to_value(transport::set_enabled(&repo_path,false).map_err(user_error)?),
+                    RemoteMirrorCommand::Outbox=>Ok(transport::outbox(&repo_path).map_err(user_error)?),
+                    RemoteMirrorCommand::Worker{once,retry,interval_ms,timeout_secs}=>{
+                        if !(100..=60_000).contains(interval_ms)||(*retry&& !*once)||!(1..=300).contains(timeout_secs){
+                            return Err(user_error("Remote worker interval 100..60000 ms; timeout 1..300 seconds; --retry requires --once"));
+                        }
+                        loop{
+                            let value=match transport::run_once(&repo_path,*timeout_secs,*retry).await{
+                                Ok(outcome)=>serde_json::to_value(outcome).map_err(user_error)?,
+                                Err(_)=>serde_json::json!({"state":"remote_worker_error","reason":"local_configuration_or_receipt_unavailable"}),
+                            };
+                            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                            writer.write_all(b"\n").map_err(user_error)?;writer.flush().map_err(user_error)?;
+                            if *once{return Ok(());}
+                            std::thread::sleep(std::time::Duration::from_millis(*interval_ms));
+                        }
+                    }
+                }.map_err(user_error)?;
+                serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
             #[cfg(unix)]
             if let MirrorCommand::PinRead{bookmark,expected_operation,expected_head,path}=&command {
                 if !helper.is_at_head_operation(){return Err(user_error("Pinned mirror read requires current published operation"));}
@@ -274,6 +327,8 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 MirrorCommand::PinRead{..}=>unreachable!(),
                 #[cfg(target_os="linux")]
                 MirrorCommand::Worker{..}=>unreachable!(),
+                #[cfg(target_os="linux")]
+                MirrorCommand::Remote{..}=>unreachable!(),
             }.map_err(user_error)?;
             let mut writer=ui.stdout_formatter();
             serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
