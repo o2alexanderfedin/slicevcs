@@ -935,6 +935,8 @@ pub(crate) async fn read_pinned(repo_path:&Path,bookmark:&str,expected_operation
 
 #[cfg(target_os="linux")]
 pub(crate) mod worker;
+#[cfg(target_os="linux")]
+pub(crate) mod remote;
 
 #[cfg(test)]
 mod tests{
