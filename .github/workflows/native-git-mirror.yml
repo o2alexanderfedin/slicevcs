@@ -5,6 +5,7 @@ on:
     paths:
       - 'crates/slicevcs-cli/src/native_git.rs'
       - 'crates/slicevcs-cli/src/native_git/worker.rs'
+      - 'crates/slicevcs-cli/src/native_git/projection_policy.rs'
       - 'crates/slicevcs-cli/src/pack_pin.rs'
       - 'crates/slicevcs-cli/src/backend.rs'
       - 'crates/slicevcs-cli/src/pool.rs'
@@ -14,6 +15,7 @@ on:
       - 'tests/git_mirror_observer.sh'
       - 'tests/git_mirror_pin.sh'
       - 'tests/git_mirror_worker.sh'
+      - 'tests/git_mirror_source.sh'
       - 'tests/git_export_roundtrip.sh'
       - '.github/workflows/native-git-mirror.yml'
       - 'Cargo.lock'
@@ -64,4 +66,5 @@ jobs:
             PACKED_TREES="$packed" bash tests/git_mirror_observer.sh
             PACKED_TREES="$packed" bash tests/git_mirror_pin.sh
             PACKED_TREES="$packed" bash tests/git_mirror_worker.sh
+            PACKED_TREES="$packed" bash tests/git_mirror_source.sh
           done

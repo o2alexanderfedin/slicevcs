@@ -93,10 +93,15 @@ enum Command {
     OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64> },
 }
 
+#[derive(clap::ValueEnum,Clone,Copy,Debug,PartialEq,Eq)]
+enum MirrorMode{Full,Source}
 #[derive(clap::Subcommand, Clone, Debug)]
 enum MirrorCommand {
     /// Select a new local bare destination; does not sync or push.
-    Configure { destination: std::path::PathBuf, #[arg(long)] bookmark: String },
+    Configure { destination:std::path::PathBuf,#[arg(long)] bookmark:String,
+        #[arg(long,value_enum,default_value_t=MirrorMode::Full)] mode:MirrorMode,
+        #[arg(long)] include:Vec<String>,#[arg(long)] exclude:Vec<String>,
+        #[arg(long)] max_file_bytes:Option<u64>,#[arg(long)] keep_messages:bool },
     /// Show policy and configuration; enabled by default, unconfigured is inert.
     Status,
     /// Disable mirroring without deleting mirror history.
@@ -247,8 +252,19 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             }
             let repo_path=workspace.repo_path();
             let value=match command {
-                MirrorCommand::Configure{destination,bookmark} =>
-                    serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark).map_err(user_error)?),
+                MirrorCommand::Configure{destination,bookmark,mode,include,exclude,max_file_bytes,keep_messages} =>{
+                    use native_git::projection_policy::{Projection,DEFAULT_SOURCE_BYTES};
+                    let projection=match mode{
+                        MirrorMode::Full=>{
+                            if !include.is_empty()||!exclude.is_empty()||max_file_bytes.is_some()||keep_messages{
+                                return Err(user_error("Source filter options require --mode source"));
+                            }
+                            Projection::Full
+                        }
+                        MirrorMode::Source=>Projection::source(include,exclude,max_file_bytes.unwrap_or(DEFAULT_SOURCE_BYTES),keep_messages).map_err(user_error)?,
+                    };
+                    serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark,projection).map_err(user_error)?)
+                },
                 MirrorCommand::Status=>serde_json::to_value(native_git::status(repo_path).map_err(user_error)?),
                 MirrorCommand::Disable=>serde_json::to_value(native_git::set_enabled(repo_path,false).map_err(user_error)?),
                 MirrorCommand::Enable=>serde_json::to_value(native_git::set_enabled(repo_path,true).map_err(user_error)?),

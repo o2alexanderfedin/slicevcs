@@ -1,5 +1,7 @@
 //! Local-only default-enabled mirror and qualification primitives. This never chooses
 //! a destination, contacts a remote, snapshots a workspace, or rewrites refs.
+pub(crate) mod projection_policy;
+use projection_policy::{Projection,SourceFilter,hash_hex};
 use crate::{backend::SliceBackend, git_import::OriginalHistory, git_source::{Oid, isolated_git}};
 use futures::{AsyncRead, AsyncReadExt, io::Cursor};
 use jj_core::{
@@ -64,10 +66,14 @@ struct Policy {
     bookmark: Option<String>,
     #[serde(default)]
     binding: Option<RootBinding>,
+    #[serde(default)]
+    projection:Projection,
+    #[serde(default)]
+    projection_id:Option<String>,
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None }
+        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None,projection:Projection::Full,projection_id:None }
     }
 }
 impl Policy {
@@ -79,6 +85,8 @@ impl Policy {
             if !path.is_absolute() { return Err(invalid("mirror destination is not absolute").into()); }
         }
         if let Some(bookmark) = &self.bookmark { crate::ref_publication::check_name(bookmark)?; }
+        self.projection.validate()?;
+        if self.projection_id.as_ref().is_some_and(|id|!hex_len(id,128)){return Err(invalid("invalid recorded projection ID").into());}
         if let Some(binding)=&self.binding{
             if self.destination.is_none()||!binding.path.is_absolute()||binding.device.is_some()!=binding.inode.is_some(){
                 return Err(invalid("invalid mirror root authorization binding").into());
@@ -90,9 +98,9 @@ impl Policy {
         self.generation=self.generation.checked_add(1).ok_or_else(||invalid("mirror policy generation exhausted"))?;
         Ok(())
     }
-    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()}
+    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()&&self.projection.matches_recorded_id(self.projection_id.as_deref())}
     fn state(&self) -> &'static str {
-        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none(){"needs_reconfigure"}else { "configured" }
+        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none()||!self.projection.matches_recorded_id(self.projection_id.as_deref()){ "needs_reconfigure" }else { "configured" }
     }
 }
 
@@ -107,11 +115,15 @@ pub(crate) struct Status {
     automatic: bool,
     remote_push_supported: bool,
     local_worker_supported: bool,
+    projection:Projection,
+    projection_id:String,
+    recorded_projection_id:Option<String>,
 }
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
         Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
-            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux") }
+            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux"),
+            projection_id:p.projection.fingerprint(),recorded_projection_id:p.projection_id,projection:p.projection }
     }
 }
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -163,8 +175,8 @@ pub(crate) fn set_enabled(repo_path:&Path,enabled:bool)->Result<Status>{
     if p.enabled!=enabled {p.advance()?;p.enabled=enabled;durable_json(&repo_path.join(POLICY),&p)?;}
     Ok(p.into())
 }
-pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String)->Result<Status>{
-    crate::ref_publication::check_name(&bookmark)?;
+pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String,projection:Projection)->Result<Status>{
+    crate::ref_publication::check_name(&bookmark)?;projection.validate()?;
     let _guard=lock(repo_path)?;
     let binding=root_binding(repo_path)?;
     let owner=binding.path.clone();
@@ -180,7 +192,7 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
         Ok(m) if m.is_dir() && !m.file_type().is_symlink()=>{
             // Never adopt, modify or overwrite an unrelated existing repository.
             let map:Map=read_json(&destination.join(MAP))?.ok_or_else(||invalid("existing directory is not a SliceVCS mirror"))?;
-            map.validate(&owner,&bookmark)?;
+            map.validate(&owner,&bookmark,&projection)?;
         }
         Ok(_)=>return Err(invalid("mirror destination must not be a file or symlink").into()),
         Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
@@ -188,11 +200,15 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     }
     validate_ref_name(&bookmark)?;
     let mut p=load_policy(repo_path)?;
-    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding) {
+    let projection_id=projection.fingerprint();
+    if p.destination.as_ref()==Some(&destination)&&(p.projection!=projection||!projection.matches_recorded_id(p.projection_id.as_deref())){
+        return Err(invalid("projection change requires a different new mirror destination; never reuse existing full/filter objects").into());
+    }
+    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding)||p.projection!=projection||p.projection_id.as_deref()!=Some(projection_id.as_str()) {
         p.advance()?;
         p.destination=Some(destination);
         p.bookmark=Some(bookmark);
-        p.binding=Some(binding);
+        p.binding=Some(binding);p.projection=projection;p.projection_id=Some(projection_id);
         durable_json(&repo_path.join(POLICY),&p)?;
     }
     Ok(p.into())
@@ -210,23 +226,51 @@ struct Map {
     symlinks: BTreeMap<String,String>,
     published: Option<String>,
     pending: Option<String>,
+    #[serde(default)]
+    projection:Projection,
+    #[serde(default)]
+    projection_id:Option<String>,
+    #[serde(default)]
+    empty_trees:BTreeSet<String>,
+    #[serde(default)]
+    skipped_files:BTreeMap<String,String>,
 }
 impl Map {
-    fn empty(owner:PathBuf,bookmark:String)->Self{
+    fn empty(owner:PathBuf,bookmark:String,projection:Projection)->Self{
         Self{schema:1,owner,bookmark,commits:BTreeMap::new(),trees:BTreeMap::new(),files:BTreeMap::new(),
-            symlinks:BTreeMap::new(),published:None,pending:None}
+            symlinks:BTreeMap::new(),published:None,pending:None,projection_id:Some(projection.fingerprint()),projection,empty_trees:BTreeSet::new(),skipped_files:BTreeMap::new()}
     }
-    fn validate(&self,owner:&Path,bookmark:&str)->Result<()> {
-        if self.schema!=1 || self.owner.as_path()!=owner || self.bookmark!=bookmark {
-            return Err(invalid("mirror belongs to another native root/bookmark or format").into());
+    fn validate(&self,owner:&Path,bookmark:&str,projection:&Projection)->Result<()> {
+        if self.schema!=1 || self.owner.as_path()!=owner || self.bookmark!=bookmark||&self.projection!=projection||!projection.matches_recorded_id(self.projection_id.as_deref()) {
+            return Err(invalid("mirror belongs to another native root/bookmark, projection or format").into());
         }
+        self.projection.validate()?;
         if self.total()>MAX_OBJECTS{return Err(invalid("mirror object map limit exceeded").into());}
-        for (map,len) in [(&self.commits,128),(&self.trees,128),(&self.files,66),(&self.symlinks,128)] {
+        for (map,len) in [(&self.commits,128),(&self.files,66),(&self.symlinks,128)] {
             for (native,oid) in map{
                 if native.len()!=len || !native.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){
                     return Err(invalid("invalid native object mapping").into());
                 }
                 Oid::parse(oid)?;
+            }
+        }
+        for (key,oid) in &self.trees{
+            let valid=if self.projection.filter().is_some(){
+                key.split_once(':').is_some_and(|(native,path)|hex_len(native,128)&&hex_len(path,128))
+            }else{hex_len(key,128)};
+            if !valid{return Err(invalid("invalid projected tree context mapping").into());}
+            Oid::parse(oid)?;
+        }
+        if self.projection.filter().is_none()&&(!self.empty_trees.is_empty()||!self.skipped_files.is_empty()){
+            return Err(invalid("source-only cache in full mirror").into());
+        }
+        if self.projection.filter().is_some()&&!self.symlinks.is_empty(){return Err(invalid("source mirror has symlink payload mapping").into());}
+        for key in &self.empty_trees{
+            if self.trees.get(key).map(String::as_str)!=Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904"){return Err(invalid("missing/invalid empty projected tree mapping").into());}
+        }
+        for (native,reason) in &self.skipped_files{
+            if !hex_len(native,66)||!matches!(reason.as_str(),"oversize"|"nontext"|"credential_marker")||self.files.contains_key(native){
+                return Err(invalid("invalid source skipped file mapping").into());
             }
         }
         for oid in self.published.iter().chain(self.pending.iter()){
@@ -235,7 +279,7 @@ impl Map {
         }
         Ok(())
     }
-    fn total(&self)->usize{self.commits.len()+self.trees.len()+self.files.len()+self.symlinks.len()}
+    fn total(&self)->usize{self.commits.len()+self.trees.len()+self.files.len()+self.symlinks.len()+self.skipped_files.len()}
 }
 fn git(path:&Path)->Command{
     let mut c=isolated_git();
@@ -279,11 +323,11 @@ fn validate_destination(path:&Path)->Result<()>{
     }
     Ok(())
 }
-fn open_destination(path:&Path,owner:&Path,bookmark:&str)->Result<Map>{
+fn open_destination(path:&Path,owner:&Path,bookmark:&str,projection:&Projection)->Result<Map>{
     if fs::symlink_metadata(path).is_ok(){
         validate_destination(path)?;
         let m:Map=read_json(&path.join(MAP))?.ok_or_else(||invalid("existing mirror has no owned mapping; never adopt"))?;
-        m.validate(owner,bookmark)?;
+        m.validate(owner,bookmark,projection)?;
         return Ok(m);
     }
     fs::create_dir(path)?;
@@ -296,7 +340,7 @@ fn open_destination(path:&Path,owner:&Path,bookmark:&str)->Result<Map>{
     output(path,&["config","core.fsyncMethod","fsync"])?;
     output(path,&["symbolic-ref","HEAD",&format!("refs/heads/{bookmark}")])?;
     validate_destination(path)?;
-    let map=Map::empty(owner.to_owned(),bookmark.to_owned());
+    let map=Map::empty(owner.to_owned(),bookmark.to_owned(),projection.clone());
     durable_json(&path.join(MAP),&map)?;
     Ok(map)
 }
@@ -401,11 +445,29 @@ fn native_commit_bytes(id:&CommitId,c:&jj_core::backend::Commit,tree:&Oid,parent
     Ok(text.into_bytes())
 }
 
+// Source mode is always a new, unsigned projected commit. The original
+// native signature/description are never silently presented as a valid Git
+// signature for a different tree. Provenance IDs are not a backup format.
+fn source_commit_bytes(id:&CommitId,c:&jj_core::backend::Commit,tree:&Oid,parents:&[Oid],
+    filter:&SourceFilter,projection_id:&str)->Result<Vec<u8>>{
+    let mut text=format!("tree {}\n",tree.as_str());
+    for p in parents{text.push_str(&format!("parent {}\n",p.as_str()));}
+    text.push_str(&format!("author {}\ncommitter {}\n",signature(&c.author)?,signature(&c.committer)?));
+    text.push_str(&format!("slicevcs-author-ms {}\nslicevcs-committer-ms {}\nslicevcs-native-id {}\nslicevcs-source-policy {}\n\n",
+        c.author.timestamp.timestamp.0,c.committer.timestamp.timestamp.0,id.hex(),projection_id));
+    if filter.keep_messages{
+        if c.description.contains('\0'){return Err(invalid("source commit message has NUL").into());}
+        text.push_str(&c.description);
+    }else{text.push_str("SliceVCS source projection\n");}
+    Ok(text.into_bytes())
+}
+
 #[derive(Default, Debug, Serialize)]
-struct Counts{commits_written:u64,trees_written:u64,files_written:u64,symlinks_written:u64,cache_hits:u64}
+struct Counts{commits_written:u64,trees_written:u64,files_written:u64,symlinks_written:u64,cache_hits:u64,
+    excluded_paths:u64,skipped_content:u64,source_bytes_inspected:u64}
 struct Converter<'a>{
     store:&'a Arc<Store>,path:&'a Path,map:&'a mut Map,original:Option<OriginalHistory>,
-    imported_trees:BTreeSet<Oid>,counts:Counts,remaining:Option<u64>,
+    imported_trees:BTreeSet<Oid>,counts:Counts,remaining:Option<u64>,scan_remaining:Option<u64>,projection_id:String,
 }
 impl Converter<'_>{
     fn budget(&self)->Result<()>{
@@ -472,6 +534,82 @@ impl Converter<'_>{
         self.counts.trees_written+=1;
         Ok(oid)
     }
+
+    async fn source_blob(&mut self,id:&jj_core::backend::FileId,filter:&SourceFilter)->Result<Option<Oid>>{
+        let native=id.hex();
+        if let Some(oid)=self.map.files.get(&native){self.counts.cache_hits+=1;return Ok(Some(Oid::parse(oid)?));}
+        if self.map.skipped_files.contains_key(&native){self.counts.cache_hits+=1;self.counts.skipped_content+=1;return Ok(None);}
+        self.budget()?;
+        // Query the included file's content manifest length without reading its
+        // payload. A path-denied entry never calls this function at all.
+        let backend=self.store.backend_impl::<SliceBackend>().ok_or_else(||invalid("not a native content backend"))?;
+        let key:[u8;33]=id.as_bytes().try_into().map_err(|_|invalid("invalid native file ID"))?;
+        let length=slicefs::content::Reader::open(&backend.chunks,&slicefs_traits::ObjectKey(key))?.len();
+        if length>filter.max_file_bytes{
+            self.map.skipped_files.insert(native,"oversize".to_owned());self.counts.skipped_content+=1;return Ok(None);
+        }
+        consume_stage_bytes(&mut self.scan_remaining,length)?;
+        self.counts.source_bytes_inspected=self.counts.source_bytes_inspected.checked_add(length).ok_or_else(||invalid("source inspection byte count overflow"))?;
+        // Only bounded, explicitly path-selected bytes are inspected; binary
+        // or private-key-marker bytes never go to Git staging.
+        let stream=self.store.backend().read_file(RepoPath::root(),id).await?;
+        let mut raw=Vec::with_capacity(usize::try_from(length)?);
+        stream.take(filter.max_file_bytes+1).read_to_end(&mut raw).await?;
+        if raw.len() as u64!=length{return Err(invalid("source payload length mismatch").into());}
+        if let Some(reason)=filter.reject_content(&raw){
+            self.map.skipped_files.insert(native,reason.to_owned());self.counts.skipped_content+=1;return Ok(None);
+        }
+        let oid=hash_bytes(self.path,"blob",raw,&mut self.remaining).await?;
+        self.map.files.insert(native,oid.as_str().to_owned());self.counts.files_written+=1;Ok(Some(oid))
+    }
+    async fn source_tree(&mut self,id:&TreeId,path:&str,depth:usize,filter:&SourceFilter)->Result<(Oid,bool)>{
+        if depth>MAX_DEPTH{return Err(invalid("native source tree too deep").into());}
+        // The same native tree can be mounted at several ancestry paths with
+        // different allow/deny rules. Never cache solely by tree ID.
+        let key=format!("{}:{}",id.hex(),hash_hex(path.as_bytes()));
+        if let Some(oid)=self.map.trees.get(&key){
+            self.counts.cache_hits+=1;return Ok((Oid::parse(oid)?,!self.map.empty_trees.contains(&key)));
+        }
+        self.budget()?;
+        let native=self.store.backend().read_tree(RepoPath::root(),id).await?;
+        check_hash(id,&native)?;
+        let mut entries=Vec::new();let mut bytes=0usize;
+        for entry in native.entries(){
+            let name=entry.name().as_internal_str();
+            let child_path=if path.is_empty(){name.to_owned()}else{format!("{path}/{name}")};
+            let item=match entry.value(){
+                TreeValue::Tree(child)=>{
+                    // Prune denied/irrelevant subtree before even loading it.
+                    if !filter.may_descend(&child_path){self.counts.excluded_paths+=1;continue;}
+                    name_ok(name)?;
+                    let (oid,nonempty)=Box::pin(self.source_tree(child,&child_path,depth+1,filter)).await?;
+                    if !nonempty{self.counts.excluded_paths+=1;continue;}
+                    (0o40000,oid)
+                }
+                TreeValue::File{id,executable,..}=>{
+                    if !filter.allows_file(&child_path){self.counts.excluded_paths+=1;continue;}
+                    name_ok(name)?;
+                    let Some(oid)=self.source_blob(id,filter).await? else{continue;};
+                    (if *executable{0o100755}else{0o100644},oid)
+                }
+                // Source-only v1 intentionally omits symlink payloads and
+                // opaque Git links regardless of include path. Never follow.
+                TreeValue::Symlink(_)|TreeValue::GitSubmodule(_)=>{self.counts.excluded_paths+=1;continue;}
+            };
+            let (mode,oid)=item;
+            let mut sort_key=name.as_bytes().to_vec();if mode==0o40000{sort_key.push(b'/');}
+            let mut raw=format!("{mode:o} {name}\0").into_bytes();raw.extend(oid.bytes());
+            bytes=bytes.checked_add(raw.len()).filter(|&n|n<=MAX_TREE_BYTES).ok_or_else(||invalid("projected Git tree entry bytes exceed limit"))?;
+            entries.push((sort_key,raw));
+        }
+        entries.sort_by(|a,b|a.0.cmp(&b.0));let nonempty=!entries.is_empty();
+        let mut raw=Vec::with_capacity(bytes);for (_,entry) in entries{raw.extend(entry);}
+        let oid=hash_bytes(self.path,"tree",raw,&mut self.remaining).await?;
+        self.budget()?;
+        if !nonempty{self.map.empty_trees.insert(key.clone());}
+        self.map.trees.insert(key,oid.as_str().to_owned());self.counts.trees_written+=1;
+        Ok((oid,nonempty))
+    }
     async fn convert(&mut self,target:&CommitId)->Result<Oid>{
         // Iterative parent-first traversal: no recursive commit stack and no
         // materialized working tree. All mapped parents prune whole DAGs.
@@ -502,7 +640,12 @@ impl Converter<'_>{
                 parents.push(Oid::parse(git)?);
             }
             let is_imported=self.original.as_ref().is_some_and(|original|original.contains(&id));
-            let oid=if is_imported {
+            let oid=if let Some(filter)=self.map.projection.filter().cloned(){
+                let root=c.root_tree.as_resolved().ok_or_else(||invalid("conflicted native tree cannot be source-mirrored"))?;
+                let (tree,_)=self.source_tree(root,"",0,&filter).await?;
+                let raw=source_commit_bytes(&id,&c,&tree,&parents,&filter,&self.projection_id)?;
+                hash_bytes(self.path,"commit",raw,&mut self.remaining).await?
+            }else if is_imported {
                 self.original.as_mut().ok_or_else(||invalid("missing original mapping"))?
                     .materialize_commit(self.store,self.path,&id,&c,&parents,&mut self.imported_trees,
                         &mut self.map.files,&mut self.map.symlinks,&mut self.remaining).await?
@@ -558,12 +701,13 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     if parent.canonicalize()?.as_path()!=parent{
         return Err(invalid("mirror parent moved or became a symlink").into());
     }
-    let mut map=open_destination(destination,&owner,bookmark)?;
+    let mut map=open_destination(destination,&owner,bookmark,&p.projection)?;
     // The root-local policy lock serializes commands for this destination.
     // A ref CAS additionally rejects independent Git updates.
     recover_pending(destination,&mut map)?;
-    let mut converter=Converter{store,path:destination,map:&mut map,original:OriginalHistory::open(repo_path)?,
-        imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:None};
+    let original=if p.projection.filter().is_none(){OriginalHistory::open(repo_path)?}else{None};
+    let mut converter=Converter{store,path:destination,map:&mut map,original,
+        imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:None,scan_remaining:None,projection_id:p.projection.fingerprint()};
     let oid=converter.convert(&head).await?;
     let counts=std::mem::take(&mut converter.counts);
     drop(converter);
@@ -586,7 +730,7 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     let changed=map.published.as_deref()!=Some(oid.as_str());
     if changed{
         map.pending=Some(oid.as_str().to_owned());
-        map.validate(&owner,bookmark)?;
+        map.validate(&owner,bookmark,&p.projection)?;
         durable_json(&destination.join(MAP),&map)?;
         let old=map.published.as_deref().unwrap_or("0000000000000000000000000000000000000000");
         output(destination,&["update-ref","--no-deref",&refname,oid.as_str(),old])?;
@@ -594,7 +738,7 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
         map.pending=None;
         durable_json(&destination.join(MAP),&map)?;
     }else{
-        map.validate(&owner,bookmark)?;
+        map.validate(&owner,bookmark,&p.projection)?;
         durable_json(&destination.join(MAP),&map)?;
     }
     // Reconcile a completed manual effect with the durable observer. A crash
@@ -616,13 +760,17 @@ struct Intent {
     schema:u32, generation:u64, owner:PathBuf, destination:PathBuf, bookmark:String,
     operation:String, native_head:Option<String>, state:String, git_head:Option<String>,
     #[serde(default)]
+    projection:Projection,
+    #[serde(default)]
+    projection_id:Option<String>,
+    #[serde(default)]
     failure:Option<WorkerFailure>,
 }
 fn hex_len(s:&str,n:usize)->bool{s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 impl Intent {
     fn new(owner:PathBuf,p:&Policy,operation:String,native_head:Option<String>,state:&str,git_head:Option<String>)->Result<Self>{
         let i=Self{schema:1,generation:p.generation,owner,destination:p.destination.clone().ok_or_else(||invalid("missing mirror destination"))?,
-            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,failure:None};
+            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,projection:p.projection.clone(),projection_id:p.projection_id.clone(),failure:None};
         i.validate()?;Ok(i)
     }
     fn validate(&self)->Result<()>{
@@ -630,7 +778,8 @@ impl Intent {
             !hex_len(&self.operation,128)||self.native_head.as_ref().is_some_and(|id|!hex_len(id,128)) {
             return Err(invalid("invalid mirror outbox record").into());
         }
-        crate::ref_publication::check_name(&self.bookmark)?;
+        crate::ref_publication::check_name(&self.bookmark)?;self.projection.validate()?;
+        if self.projection_id.as_ref().is_some_and(|id|!hex_len(id,128)){return Err(invalid("invalid intent projection ID").into());}
         if self.failure.as_ref().is_some_and(|f|f.message.len()>8192){return Err(invalid("oversized worker failure").into());}
         match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref(),self.failure.as_ref()){
             ("pending",Some(_),None,None)|("blocked",None,None,None)=>(),
@@ -643,7 +792,7 @@ impl Intent {
     }
     fn authorized(&self,owner:&Path,p:&Policy)->bool{
         p.active() && self.owner==owner && self.generation==p.generation &&
-        Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref()
+        Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref() && self.projection==p.projection && self.projection.matches_recorded_id(self.projection_id.as_deref())
     }
 }
 #[derive(Debug, Serialize)]
@@ -808,6 +957,36 @@ mod tests{
         fs::create_dir(&path).unwrap();let old=root_binding(&path).unwrap();
         fs::rename(&path,temp.path().join("old")).unwrap();fs::create_dir(&path).unwrap();
         let new=root_binding(&path).unwrap();assert_eq!(old.path,new.path);assert_ne!(old,new);
+    }
+    #[test]
+    fn source_projection_never_reads_path_denied_payload(){
+        use jj_core::{backend::{Backend,Tree},repo_path::RepoPathComponentBuf,signing::Signer,files::{MergeOptions,FileMergeHunkLevel},merge::SameChange};
+        futures::executor::block_on(async{
+            let temp=tempfile::tempdir().unwrap();let source=temp.path().join("store");
+            fs::create_dir(&source).unwrap();
+            let backend=SliceBackend::init(&source,false).unwrap();
+            let allowed=backend.write_file(RepoPath::root(),&mut Cursor::new(b"retained text\n".to_vec())).await.unwrap();
+            let denied=backend.write_file(RepoPath::root(),&mut Cursor::new(b"secret denied data".to_vec())).await.unwrap();
+            let oversize=backend.write_file(RepoPath::root(),&mut Cursor::new(vec![b'x';512])).await.unwrap();
+            let tree=Tree::from_sorted_entries(vec![
+                (RepoPathComponentBuf::new("allowed.c".to_owned()).unwrap(),TreeValue::File{id:allowed.clone(),executable:false,copy_id:CopyId::placeholder()}),
+                (RepoPathComponentBuf::new("denied.bin".to_owned()).unwrap(),TreeValue::File{id:denied.clone(),executable:false,copy_id:CopyId::placeholder()}),
+                (RepoPathComponentBuf::new("oversize.txt".to_owned()).unwrap(),TreeValue::File{id:oversize.clone(),executable:false,copy_id:CopyId::placeholder()})
+            ]);
+            let id=backend.write_tree(RepoPath::root(),&tree).await.unwrap();
+            let store=Store::new(Box::new(backend),Signer::new(None,Vec::new()),MergeOptions{hunk_level:FileMergeHunkLevel::Line,same_change:SameChange::Accept});
+            let stage=temp.path().join("stage.git");
+            let mut c=isolated_git();c.args(["init","--bare","--object-format=sha1","--template="]).arg(&stage);checked(c).unwrap();
+            let projection=Projection::source(vec!["allowed.c".into(),"oversize.txt".into()],vec![],128,false).unwrap();
+            let filter=projection.filter().unwrap().clone();let mut map=Map::empty(source,"main".into(),projection.clone());
+            let _=crate::backend::take_file_read_trace();
+            let mut convert=Converter{store:&store,path:&stage,map:&mut map,original:None,imported_trees:BTreeSet::new(),
+                counts:Counts::default(),remaining:None,scan_remaining:None,projection_id:projection.fingerprint()};
+            let (_,nonempty)=convert.source_tree(&id,"",0,&filter).await.unwrap();assert!(nonempty);
+            let reads=crate::backend::take_file_read_trace();assert_eq!(reads,vec![allowed.hex()]);
+            assert!(!reads.contains(&denied.hex()));assert!(!reads.contains(&oversize.hex()));assert_eq!(convert.counts.files_written,1);
+            assert_eq!(convert.map.skipped_files.get(&oversize.hex()).map(String::as_str),Some("oversize"));
+        });
     }
     #[test]
     fn unsafe_tree_names_fail_closed(){
