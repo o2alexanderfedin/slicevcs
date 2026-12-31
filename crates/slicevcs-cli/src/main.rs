@@ -192,7 +192,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                                 Err(e)=>serde_json::json!({"state":"observation_error","error":e.to_string(),"sender_supported":false}),
                             };
                             serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
-                            writer.write_all(b"\\n").map_err(user_error)?;
+                            writer.write_all(b"\n").map_err(user_error)?;
                             writer.flush().map_err(user_error)?;
                             done=done.saturating_add(1);
                             if observations==Some(done){return Ok(());}
@@ -201,7 +201,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                     }
                     _=>unreachable!(),
                 }
-                writer.write_all(b"\\n").map_err(user_error)?;
+                writer.write_all(b"\n").map_err(user_error)?;
                 return Ok(());
             }
             let workspace=helper.load_workspace()?;

@@ -44,7 +44,7 @@ with open(sys.argv[1],"r+b") as lock:
 PY
 # A live observer must not hold a pool lease while ordinary native commands
 # publish commits. Finite watch gives deterministic teardown.
-"$BIN" mirror watch --interval-ms 100 --observations 40 > "$root/watch.jsonl" &
+"$BIN" mirror watch --interval-ms 100 --observations 100 > "$root/watch.jsonl" &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do
@@ -67,7 +67,7 @@ trap - EXIT
 python3 - "$root/watch.jsonl" "$C" <<'PY'
 import json,sys
 rows=[json.loads(l) for l in open(sys.argv[1])]
-assert len(rows)==40 and rows[-1]["state"]=="pending" and rows[-1]["intent"]["native_head"]==sys.argv[2],rows[-1]
+assert len(rows)==100 and rows[-1]["state"]=="pending" and rows[-1]["intent"]["native_head"]==sys.argv[2],rows[-1]
 PY
 "$BIN" mirror outbox > "$root/C.json"
 test ! -e "$root/mirror"

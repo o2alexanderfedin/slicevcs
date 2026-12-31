@@ -616,6 +616,7 @@ fn observation(p:&Policy,owner:&Path,i:Option<Intent>)->Observation{
     Observation{state,generation:p.generation,intent:i.filter(|i|i.authorized(owner,p)),sender_supported:false}
 }
 pub(crate) fn outbox_status(repo_path:&Path)->Result<Observation>{
+    crate::store_format::validate_mode(&repo_path.join("store"))?;
     let p=load_policy(repo_path)?;
     let owner=repo_path.canonicalize()?;
     Ok(observation(&p,&owner,outbox_at(repo_path)?))
@@ -647,23 +648,31 @@ async fn published_target(repo_path:&Path,bookmark:&str)->Result<(String,Option<
     }
     let heads=SimpleOpHeadsStore::load(&heads_path);
     let operations=SimpleOpStore::load(&operations_path,RootOperationData{root_commit_id:simple.root_commit_id().clone()});
-    // Short operation-head lock only, no native pool lease. Read exactly the
-    // immutable view pointed to by the single published operation, recheck
-    // pointer under lock, then release before the durable outbox write.
-    let _guard=heads.lock().await?;
-    let before=heads.get_op_heads().await?;
+    // Capture the atomically published pointer under its concrete lock. The
+    // immutable operation/view can be read without holding this lock because
+    // native GC and operation pruning remain disabled. Recheck pointer under
+    // a second short lock; do no bulk or durable I/O in either lock scope.
+    let before={let _guard=heads.lock().await?;heads.get_op_heads().await?};
     let [head]=before.as_slice() else{return Err(invalid("multiple or missing operation heads; retry after explicit resolution").into());};
     if head.as_bytes().len()!=operations.root_operation_id().as_bytes().len(){return Err(invalid("invalid operation generation").into());}
     let operation=operations.read_operation(head).await?;
     let view=operations.read_view(&operation.view_id).await?;
+    if head!=operations.root_operation_id(){
+        check_hash(head,&operation)?;
+        check_hash(&operation.view_id,&view)?;
+    }
     let target=view.local_bookmarks.iter().find(|(name,_)|name.as_str()==bookmark)
         .and_then(|(_,target)|target.as_resolved()).and_then(|id|id.as_ref())
         .filter(|id|*id!=simple.root_commit_id() && !view.wc_commit_ids.values().any(|wc|wc==*id))
         .map(|id|id.hex());
-    if heads.get_op_heads().await?!=before{return Err(invalid("operation changed during observation; retry").into());}
+    {
+        let _guard=heads.lock().await?;
+        if heads.get_op_heads().await?!=before{return Err(invalid("operation changed during observation; retry").into());}
+    }
     Ok((head.hex(),target))
 }
 pub(crate) async fn observe(repo_path:&Path)->Result<Observation>{
+    crate::store_format::validate_mode(&repo_path.join("store"))?;
     let initial=load_policy(repo_path)?;
     let owner=repo_path.canonicalize()?;
     // No lock, outbox, operation read or destination access for inert policy.
