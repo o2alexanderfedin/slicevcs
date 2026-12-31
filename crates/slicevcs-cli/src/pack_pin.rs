@@ -45,7 +45,7 @@ fn allowed_local_magic(magic:u64)->bool{
     )
 }
 #[cfg(target_os="linux")]
-fn require_local_fs(path:&Path)->io::Result<()>{
+pub(crate) fn require_local_fs(path:&Path)->io::Result<()>{
     use std::os::fd::AsRawFd;
     let file=File::open(path)?;
     let mut stat=std::mem::MaybeUninit::<libc::statfs>::uninit();
@@ -59,7 +59,7 @@ fn require_local_fs(path:&Path)->io::Result<()>{
     Ok(())
 }
 #[cfg(all(unix,not(target_os="linux")))]
-fn require_local_fs(_path:&Path)->io::Result<()>{
+pub(crate) fn require_local_fs(_path:&Path)->io::Result<()>{
     Err(io::Error::new(io::ErrorKind::Unsupported,"local pack pins are not qualified on this operating system"))
 }
 #[cfg(unix)]

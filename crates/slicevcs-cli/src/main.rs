@@ -112,6 +112,9 @@ enum MirrorCommand {
     /// Experimental immutable local payload pin read (no Git effects; qualification only).
     #[cfg(unix)]
     PinRead { #[arg(long)] bookmark:String, #[arg(long)] expected_operation:String, #[arg(long)] expected_head:String, path:String },
+    /// Supervised local mirror worker; no remote transport or implicit daemon installation.
+    #[cfg(target_os="linux")]
+    Worker { #[arg(long)] once:bool, #[arg(long)] retry:bool, #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long,default_value_t=16_u64*1024*1024*1024)] max_stage_bytes:u64 },
     /// Poll published operations without opening a native backend or performing Git writes.
     Watch { #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long)] observations:Option<u64> },
 }
@@ -185,6 +188,26 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 native_git::read_pinned(&repo_path,bookmark,expected_operation,expected_head,path,options,&mut writer).await.map_err(user_error)?;
                 return Ok(());
             }
+            #[cfg(target_os="linux")]
+            if let MirrorCommand::Worker{once,retry,interval_ms,max_stage_bytes}=&command {
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror worker requires current published operations"));}
+                if !(100..=60_000).contains(interval_ms)||(*retry&& !*once){return Err(user_error("Worker interval must be 100..60000 ms; --retry requires --once"));}
+                if !(1..=4_u64*1024*1024*1024*1024).contains(max_stage_bytes){return Err(user_error("Worker max-stage-bytes outside 1..4TiB"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                loop{
+                    let options=helper.settings().merge_options().map_err(user_error)?;
+                    let value=match native_git::worker::run_once(&repo_path,options,*max_stage_bytes,*retry).await {
+                        Ok(v)=>serde_json::to_value(v).map_err(user_error)?,
+                        Err(e) if *once=>return Err(user_error(e)),
+                        Err(e)=>serde_json::json!({"state":"observation_error","error":e.to_string()}),
+                    };
+                    serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                    writer.write_all(b"\n").map_err(user_error)?;writer.flush().map_err(user_error)?;
+                    if *once{return Ok(());}
+                    std::thread::sleep(std::time::Duration::from_millis(*interval_ms));
+                }
+            }
             // Observer avoids workspace loading entirely: generic loading can
             // rebuild an index or refuse a concurrent native pool writer.
             if matches!(&command,MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}) {
@@ -233,6 +256,8 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}=>unreachable!(),
                 #[cfg(unix)]
                 MirrorCommand::PinRead{..}=>unreachable!(),
+                #[cfg(target_os="linux")]
+                MirrorCommand::Worker{..}=>unreachable!(),
             }.map_err(user_error)?;
             let mut writer=ui.stdout_formatter();
             serde_json::to_writer(&mut writer,&value).map_err(user_error)?;

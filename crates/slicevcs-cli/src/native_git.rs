@@ -36,6 +36,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct RootBinding{
+    path:PathBuf,device:Option<u64>,inode:Option<u64>,
+}
+fn root_binding(repo_path:&Path)->Result<RootBinding>{
+    let path=repo_path.canonicalize()?;
+    let m=fs::symlink_metadata(&path)?;
+    if !m.is_dir(){return Err(invalid("invalid native mirror root directory").into());}
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(RootBinding{path,device:Some(m.dev()),inode:Some(m.ino())})
+    }
+    #[cfg(not(unix))]
+    {Ok(RootBinding{path,device:None,inode:None})}
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Policy {
@@ -45,10 +62,12 @@ struct Policy {
     enabled: bool,
     destination: Option<PathBuf>,
     bookmark: Option<String>,
+    #[serde(default)]
+    binding: Option<RootBinding>,
 }
 impl Default for Policy {
     fn default() -> Self {
-        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None }
+        Self { schema: 1, generation: 0, enabled: true, destination: None, bookmark: None, binding:None }
     }
 }
 impl Policy {
@@ -60,14 +79,20 @@ impl Policy {
             if !path.is_absolute() { return Err(invalid("mirror destination is not absolute").into()); }
         }
         if let Some(bookmark) = &self.bookmark { crate::ref_publication::check_name(bookmark)?; }
+        if let Some(binding)=&self.binding{
+            if self.destination.is_none()||!binding.path.is_absolute()||binding.device.is_some()!=binding.inode.is_some(){
+                return Err(invalid("invalid mirror root authorization binding").into());
+            }
+        }
         Ok(())
     }
     fn advance(&mut self)->Result<()> {
         self.generation=self.generation.checked_add(1).ok_or_else(||invalid("mirror policy generation exhausted"))?;
         Ok(())
     }
+    fn active(&self)->bool{self.enabled&&self.destination.is_some()&&self.binding.is_some()}
     fn state(&self) -> &'static str {
-        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else { "configured" }
+        if !self.enabled { "disabled" } else if self.destination.is_none() { "unconfigured" } else if self.binding.is_none(){"needs_reconfigure"}else { "configured" }
     }
 }
 
@@ -81,11 +106,12 @@ pub(crate) struct Status {
     bookmark: Option<String>,
     automatic: bool,
     remote_push_supported: bool,
+    local_worker_supported: bool,
 }
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
         Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
-            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false }
+            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux") }
     }
 }
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -119,8 +145,15 @@ fn lock(repo_path: &Path) -> Result<File> {
     Ok(f)
 }
 fn load_policy(repo_path:&Path)->Result<Policy>{
-    let p=read_json::<Policy>(&repo_path.join(POLICY))?.unwrap_or_default();
+    let mut p=read_json::<Policy>(&repo_path.join(POLICY))?.unwrap_or_default();
     p.validate()?;
+    // Never adopt authorization copied from a different repository, restored
+    // into a replacement inode, or from an older unbound schema. Keep path
+    // visible for review but clear eligibility in memory only. Explicit
+    // configure is the sole way to bind to the current native root.
+    if let Some(binding)=&p.binding{
+        if binding!=&root_binding(repo_path)?{p.binding=None;}
+    }
     Ok(p)
 }
 pub(crate) fn status(repo_path:&Path)->Result<Status>{Ok(load_policy(repo_path)?.into())}
@@ -133,7 +166,8 @@ pub(crate) fn set_enabled(repo_path:&Path,enabled:bool)->Result<Status>{
 pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String)->Result<Status>{
     crate::ref_publication::check_name(&bookmark)?;
     let _guard=lock(repo_path)?;
-    let owner=repo_path.canonicalize()?;
+    let binding=root_binding(repo_path)?;
+    let owner=binding.path.clone();
     let root=workspace_root.canonicalize()?;
     let parent=path.parent().ok_or_else(||invalid("mirror must have existing parent directory"))?.canonicalize()?;
     let name=path.file_name().ok_or_else(||invalid("missing mirror directory name"))?;
@@ -154,16 +188,17 @@ pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark
     }
     validate_ref_name(&bookmark)?;
     let mut p=load_policy(repo_path)?;
-    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) {
+    if p.destination.as_ref()!=Some(&destination) || p.bookmark.as_ref()!=Some(&bookmark) || p.binding.as_ref()!=Some(&binding) {
         p.advance()?;
         p.destination=Some(destination);
         p.bookmark=Some(bookmark);
+        p.binding=Some(binding);
         durable_json(&repo_path.join(POLICY),&p)?;
     }
     Ok(p.into())
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Map {
     schema: u32,
@@ -302,7 +337,11 @@ fn recover_pending(path:&Path,map:&mut Map)->Result<()> {
 
 struct Child(std::process::Child);
 impl Drop for Child{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid>{
+pub(crate) fn consume_stage_bytes(remaining:&mut Option<u64>,n:u64)->io::Result<()> {
+    if let Some(left)=remaining{*left=left.checked_sub(n).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"private Git staging raw-byte budget exhausted"))?;}
+    Ok(())
+}
+async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin),remaining:&mut Option<u64>)->Result<Oid>{
     let mut child=Child(git(path).args(["hash-object","-w","--stdin","-t",kind])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?);
     let mut input=child.0.stdin.take().ok_or_else(||invalid("missing Git stdin"))?;
@@ -310,6 +349,7 @@ async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid
     loop{
         let n=reader.read(&mut buffer).await?;
         if n==0{break;}
+        consume_stage_bytes(remaining,n as u64)?;
         input.write_all(&buffer[..n])?;
     }
     drop(input);
@@ -322,8 +362,8 @@ async fn hash(path:&Path,kind:&str,reader:&mut(dyn AsyncRead+Unpin))->Result<Oid
     }
     Ok(Oid::parse(id.strip_suffix('\n').ok_or_else(||invalid("invalid Git output"))?)?)
 }
-async fn hash_bytes(path:&Path,kind:&str,raw:Vec<u8>)->Result<Oid>{
-    hash(path,kind,&mut Cursor::new(raw)).await
+async fn hash_bytes(path:&Path,kind:&str,raw:Vec<u8>,remaining:&mut Option<u64>)->Result<Oid>{
+    hash(path,kind,&mut Cursor::new(raw),remaining).await
 }
 fn name_ok(name:&str)->Result<()> {
     if name.is_empty() || matches!(name,"."|"..") || name.eq_ignore_ascii_case(".git") ||
@@ -365,7 +405,7 @@ fn native_commit_bytes(id:&CommitId,c:&jj_core::backend::Commit,tree:&Oid,parent
 struct Counts{commits_written:u64,trees_written:u64,files_written:u64,symlinks_written:u64,cache_hits:u64}
 struct Converter<'a>{
     store:&'a Arc<Store>,path:&'a Path,map:&'a mut Map,original:Option<OriginalHistory>,
-    imported_trees:BTreeSet<Oid>,counts:Counts,
+    imported_trees:BTreeSet<Oid>,counts:Counts,remaining:Option<u64>,
 }
 impl Converter<'_>{
     fn budget(&self)->Result<()>{
@@ -393,7 +433,7 @@ impl Converter<'_>{
                     }else{
                         self.budget()?;
                         let mut stream=self.store.read_file(RepoPath::root(),id).await?;
-                        let oid=hash(self.path,"blob",&mut stream).await?;
+                        let oid=hash(self.path,"blob",&mut stream,&mut self.remaining).await?;
                         self.map.files.insert(native,oid.as_str().to_owned());
                         self.counts.files_written+=1;oid
                     };
@@ -408,7 +448,7 @@ impl Converter<'_>{
                         let target=self.store.read_symlink(RepoPath::root(),id).await?;
                         check_hash(id,&RawBytes(target.as_bytes()))?;
                         if target.contains('\0'){return Err(invalid("unrepresentable symlink target").into());}
-                        let oid=hash_bytes(self.path,"blob",target.into_bytes()).await?;
+                        let oid=hash_bytes(self.path,"blob",target.into_bytes(),&mut self.remaining).await?;
                         self.map.symlinks.insert(native,oid.as_str().to_owned());
                         self.counts.symlinks_written+=1;oid
                     };
@@ -426,7 +466,7 @@ impl Converter<'_>{
         entries.sort_by(|a,b|a.0.cmp(&b.0));
         let mut raw=Vec::with_capacity(bytes);
         for (_,entry) in entries{raw.extend(entry);}
-        let oid=hash_bytes(self.path,"tree",raw).await?;
+        let oid=hash_bytes(self.path,"tree",raw,&mut self.remaining).await?;
         self.budget()?;
         self.map.trees.insert(key,oid.as_str().to_owned());
         self.counts.trees_written+=1;
@@ -465,11 +505,11 @@ impl Converter<'_>{
             let oid=if is_imported {
                 self.original.as_mut().ok_or_else(||invalid("missing original mapping"))?
                     .materialize_commit(self.store,self.path,&id,&c,&parents,&mut self.imported_trees,
-                        &mut self.map.files,&mut self.map.symlinks).await?
+                        &mut self.map.files,&mut self.map.symlinks,&mut self.remaining).await?
             } else {
                 let root=c.root_tree.as_resolved().ok_or_else(||invalid("conflicted native tree cannot be mirrored"))?;
                 let tree=self.tree(root,0).await?;
-                hash_bytes(self.path,"commit",native_commit_bytes(&id,&c,&tree,&parents)?).await?
+                hash_bytes(self.path,"commit",native_commit_bytes(&id,&c,&tree,&parents)?,&mut self.remaining).await?
             };
             self.budget()?;
             self.map.commits.insert(key,oid.as_str().to_owned());
@@ -498,10 +538,10 @@ async fn load_single(loader:&RepoLoader)->Result<Arc<ReadonlyRepo>>{
 pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>{
     // The absent policy is enabled but inert: do not even create a lock file.
     let initial=load_policy(repo_path)?;
-    if !initial.enabled || initial.destination.is_none(){return Ok(inert(&initial));}
+    if !initial.active(){return Ok(inert(&initial));}
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
-    if !p.enabled || p.destination.is_none(){return Ok(inert(&p));}
+    if !p.active(){return Ok(inert(&p));}
     let destination=p.destination.as_deref().ok_or_else(||invalid("missing local destination"))?;
     let bookmark=p.bookmark.as_deref().ok_or_else(||invalid("missing selected bookmark"))?;
     validate_ref_name(bookmark)?;
@@ -523,7 +563,7 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     // A ref CAS additionally rejects independent Git updates.
     recover_pending(destination,&mut map)?;
     let mut converter=Converter{store,path:destination,map:&mut map,original:OriginalHistory::open(repo_path)?,
-        imported_trees:BTreeSet::new(),counts:Counts::default()};
+        imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:None};
     let oid=converter.convert(&head).await?;
     let counts=std::mem::take(&mut converter.counts);
     drop(converter);
@@ -567,17 +607,22 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
 // The selected head, not every transient working-copy operation, is the durable
 // intent. No remote effect or payload read is performed by this observer.
 const OUTBOX: &str = "git-mirror-outbox-v1.json";
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+struct WorkerFailure{kind:String,message:String,attempts:u32,retry_at_ms:Option<u64>}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Intent {
     schema:u32, generation:u64, owner:PathBuf, destination:PathBuf, bookmark:String,
     operation:String, native_head:Option<String>, state:String, git_head:Option<String>,
+    #[serde(default)]
+    failure:Option<WorkerFailure>,
 }
 fn hex_len(s:&str,n:usize)->bool{s.len()==n && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 impl Intent {
     fn new(owner:PathBuf,p:&Policy,operation:String,native_head:Option<String>,state:&str,git_head:Option<String>)->Result<Self>{
         let i=Self{schema:1,generation:p.generation,owner,destination:p.destination.clone().ok_or_else(||invalid("missing mirror destination"))?,
-            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head};
+            bookmark:p.bookmark.clone().ok_or_else(||invalid("missing mirror bookmark"))?,operation,native_head,state:state.to_owned(),git_head,failure:None};
         i.validate()?;Ok(i)
     }
     fn validate(&self)->Result<()>{
@@ -586,15 +631,18 @@ impl Intent {
             return Err(invalid("invalid mirror outbox record").into());
         }
         crate::ref_publication::check_name(&self.bookmark)?;
-        match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref()){
-            ("pending",Some(_),None)|("blocked",None,None)=>(),
-            ("synced",Some(_),Some(oid))=>{Oid::parse(oid)?;},
+        if self.failure.as_ref().is_some_and(|f|f.message.len()>8192){return Err(invalid("oversized worker failure").into());}
+        match (self.state.as_str(),self.native_head.as_ref(),self.git_head.as_ref(),self.failure.as_ref()){
+            ("pending",Some(_),None,None)|("blocked",None,None,None)=>(),
+            ("synced",Some(_),Some(oid),None)=>{Oid::parse(oid)?;},
+            ("retry",Some(_),None,Some(f)) if f.kind=="transient"&&f.attempts>0&&f.retry_at_ms.is_some()=>(),
+            ("permanent",Some(_),None,Some(f)) if f.kind=="permanent"&&f.attempts>0&&f.retry_at_ms.is_none()=>(),
             _=>return Err(invalid("inconsistent mirror outbox record").into()),
         }
         Ok(())
     }
     fn authorized(&self,owner:&Path,p:&Policy)->bool{
-        p.enabled && self.owner==owner && self.generation==p.generation &&
+        p.active() && self.owner==owner && self.generation==p.generation &&
         Some(&self.destination)==p.destination.as_ref() && Some(&self.bookmark)==p.bookmark.as_ref()
     }
 }
@@ -610,7 +658,7 @@ fn outbox_at(repo_path:&Path)->Result<Option<Intent>>{
     Ok(value)
 }
 fn observation(p:&Policy,owner:&Path,i:Option<Intent>)->Observation{
-    let state=if !p.enabled || p.destination.is_none(){p.state().to_owned()}
+    let state=if !p.active(){p.state().to_owned()}
         else if let Some(i)=&i {if i.authorized(owner,p){i.state.clone()}else{"superseded".to_owned()}}
         else{"unobserved".to_owned()};
     Observation{state,generation:p.generation,intent:i.filter(|i|i.authorized(owner,p)),sender_supported:false}
@@ -676,10 +724,10 @@ pub(crate) async fn observe(repo_path:&Path)->Result<Observation>{
     let initial=load_policy(repo_path)?;
     let owner=repo_path.canonicalize()?;
     // No lock, outbox, operation read or destination access for inert policy.
-    if !initial.enabled||initial.destination.is_none(){return Ok(observation(&initial,&owner,None));}
+    if !initial.active(){return Ok(observation(&initial,&owner,None));}
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
-    if !p.enabled||p.destination.is_none(){return Ok(observation(&p,&owner,None));}
+    if !p.active(){return Ok(observation(&p,&owner,None));}
     let old=outbox_at(repo_path)?;
     let (operation,head)=published_target(repo_path,p.bookmark.as_deref().ok_or_else(||invalid("missing bookmark"))?).await?;
     // Unchanged head across unrelated operations preserves successful receipt
@@ -736,6 +784,9 @@ pub(crate) async fn read_pinned(repo_path:&Path,bookmark:&str,expected_operation
     Ok(())
 }
 
+#[cfg(target_os="linux")]
+pub(crate) mod worker;
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -746,7 +797,17 @@ mod tests{
         p.enabled=false;assert_eq!(p.state(),"disabled");
         p.destination=Some(PathBuf::from("/disposable"));p.bookmark=Some("main".into());
         assert_eq!(p.state(),"disabled");assert!(p.validate().is_ok());
-        p.enabled=true;assert_eq!(p.state(),"configured");
+        p.enabled=true;assert_eq!(p.state(),"needs_reconfigure");assert!(!p.active());
+        p.binding=Some(RootBinding{path:PathBuf::from("/native"),device:Some(1),inode:Some(2)});
+        assert_eq!(p.state(),"configured");assert!(p.active());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn root_binding_detects_replacement_at_same_path(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join("repo");
+        fs::create_dir(&path).unwrap();let old=root_binding(&path).unwrap();
+        fs::rename(&path,temp.path().join("old")).unwrap();fs::create_dir(&path).unwrap();
+        let new=root_binding(&path).unwrap();assert_eq!(old.path,new.path);assert_ne!(old,new);
     }
     #[test]
     fn unsafe_tree_names_fail_closed(){
