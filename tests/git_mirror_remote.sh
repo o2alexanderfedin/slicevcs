@@ -44,6 +44,8 @@ if "push" in args:
     url=tail[0];record({"kind":"push_start","url":url,"ref":reference,"target":target,"mode":mode})
     if mode=="size":
         print("GH001 Large files detected DO_NOT_LOG_TEST_TOKEN",file=sys.stderr);sys.exit(77)
+    if mode=="auth":
+        print("Authentication failed DO_NOT_LOG_TEST_TOKEN",file=sys.stderr);sys.exit(76)
     if mode=="transient":
         print("temporary connection refused DO_NOT_LOG_TEST_TOKEN",file=sys.stderr);sys.exit(78)
     if mode=="bypass":
@@ -120,17 +122,25 @@ A=publish(1,True);call("mirror","configure",str(mirror),"--bookmark","main")
 GA=local_sync()
 assert send()["state"]=="unconfigured" and not remote_policy.exists() and not journal.exists() and not scratch.exists() and not audit.exists()
 # URL configuration canonicalizes explicit safe network URLs, never connects.
-helper=root/"credential-helper";helper.write_text("#!/bin/sh\nexit 0\n");helper.chmod(0o700)
+helper=root/"credential-helper";helper.write_text("#!/bin/sh\nexit 0\n");helper.chmod(0o777)
+assert remote("configure","--url","https://github.com/o/r.git","--ref",refname,"--credential-helper",str(helper),check=False).returncode!=0
+helper.chmod(0o700)
 for bad in ["https://user:DO_NOT_LOG_TEST_TOKEN@host/a.git","http://host/a.git","ext::evil","ssh://git:password@host/repo","https://host/a?token=secret","https://host/a/../repo","file:///tmp/guess"]:
     q=remote("configure","--url",bad,"--ref",refname,check=False)
     assert q.returncode!=0 and b"DO_NOT_LOG_TEST_TOKEN" not in q.stderr
 assert not remote_policy.exists()
 p=json.loads(remote("configure","--url","https://GitHub.COM:443/o/r.git","--ref",refname,"--credential-helper",str(helper)).stdout)
 assert p["config"]["endpoint"]["url"]=="https://github.com/o/r.git" and not audit.exists()
+helper.rename(root/"old-helper");helper.write_text("#!/bin/sh\nexit 0\n");helper.chmod(0o700)
+assert json.loads(remote("status").stdout)["state"]=="needs_reconfigure"
+assert send()["state"]=="needs_reconfigure" and not audit.exists()
+p2=json.loads(remote("configure","--url","https://github.com/o/r.git","--ref",refname,"--credential-helper",str(helper)).stdout)
+assert p2["generation"]>p["generation"] and not audit.exists()
 p=json.loads(remote("configure","--url","ssh://git@EXAMPLE.org:22/o/r.git","--ref",refname).stdout)
 assert p["config"]["endpoint"]["url"]=="ssh://git@example.org/o/r.git" and not audit.exists()
 assert remote("configure","--url","https://host/o/r.git","--ref","refs/tags/all",check=False).returncode!=0
 init_receiver(receiver);init_receiver(second);init_receiver(source_receiver)
+wrong=root/"wrong.git";init_receiver(wrong)
 assert remote("configure","--local-path",str(mirror),"--ref",refname,check=False).returncode!=0
 # Receiver unrelated ref setup in separate disposable local Git repo.
 work=root/"unrelated";work.mkdir()
@@ -140,11 +150,29 @@ subprocess.run([realgit,"-C",str(work),"add","sentinel"],check=True)
 subprocess.run([realgit,"-C",str(work),"commit","-qm","sentinel"],check=True)
 subprocess.run([realgit,"-C",str(work),"push","-q",str(receiver),"HEAD:"+untouched],check=True)
 unrelated=remote_oid(receiver,untouched)
+# Untrusted URL rewrites in the local owned mirror's Git config cannot
+# redirect the private transport stage. Receiver-side unsafe config refuses.
+git(wrong,"config","url.file://"+str(receiver)+".insteadOf","file://"+str(wrong))
+assert remote("configure","--local-path",str(wrong),"--ref",refname,check=False).returncode!=0
+git(wrong,"config","--unset-all","url.file://"+str(receiver)+".insteadOf")
+git(mirror,"config","url.file://"+str(wrong)+".insteadOf","file://"+str(receiver))
+git(mirror,"config","url.file://"+str(wrong)+".pushInsteadOf","file://"+str(receiver))
 p=local_config(receiver);assert p["state"]=="configured"
 r=send();assert r["state"]=="delivered" and r["target"]==GA and r["expected"] is None and r["hook_verified"],r
 assert last_approval()["approved"]==f"{GA} {refname} "+("0"*40)
 assert remote_oid(receiver)==GA and refs(receiver)=={refname,untouched} and remote_oid(receiver,untouched)==unrelated
-assert receipt()["state"]=="delivered" and receipt()["hook_verified"]
+assert receipt()["state"]=="delivered" and receipt()["hook_verified"] and not refs(wrong)
+# Copying a remote policy is not authorization of a different native root.
+copied=root/"copied-native";copied.mkdir()
+def other(*args):
+    return subprocess.run([binary,*args],cwd=copied,check=True,capture_output=True,timeout=30,env=env_for()).stdout
+other("init-slice")
+other("mirror","configure",str(root/"copied-local.git"),"--bookmark","main")
+shutil.copyfile(remote_policy,copied/".jj/repo/git-mirror-remote-policy-v1.json")
+nrecords=len(records())
+assert json.loads(other("mirror","remote","status"))["state"]=="needs_reconfigure"
+assert json.loads(other("mirror","remote","worker","--once"))["state"]=="needs_reconfigure"
+assert len(records())==nrecords and remote_oid(receiver)==GA
 # Continuous supervisor sends newly synchronized local commit without another
 # remote job/manual push. Local worker and remote worker are separate effects.
 daemon=subprocess.Popen([binary,"mirror","remote","worker","--interval-ms","100"],env=env_for(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0,start_new_session=True)
@@ -176,6 +204,17 @@ assert remote_oid(receiver)==GC
 retry_at=r["retry_at_ms"]
 while int(time.time()*1000)<retry_at:time.sleep(.05)
 assert send()["state"]=="delivered";assert remote_oid(receiver)==GD
+# Authentication policy stays blocked; a bounded transport timeout before
+# hook/acceptance is retryable once actual prior remote SHA is verified.
+DA=publish(44);GDA=local_sync()
+r=send(mode="auth");assert r["state"]=="permanent" and r["reason"]=="remote_auth_or_host_policy",r
+assert remote_oid(receiver)==GD and "DO_NOT_LOG_TEST_TOKEN" not in journal.read_text()
+assert send("--retry")["state"]=="delivered";GD=GDA
+DT=publish(45);GDT=local_sync()
+r=send("--timeout-secs","1",env=env_for("before","timeout"))
+assert r["state"]=="retry" and remote_oid(receiver)==GD,r
+while int(time.time()*1000)<r["retry_at_ms"]:time.sleep(.05)
+assert send()["state"]=="delivered";GD=GDT
 # Race prior remote ref to a different ancestor BEFORE real push negotiation.
 # Without our exact-old guard ordinary fast-forward could wrongly advance.
 E=publish(5);GE=local_sync()
@@ -240,6 +279,17 @@ blob=subprocess.run([realgit,"hash-object","--stdin"],input=b"private unique rem
 assert git(receiver,"cat-file","-e",blob).returncode==0
 assert git(source_receiver,"cat-file","-e",blob,check=False).returncode!=0
 git(source_receiver,"fsck","--full","--strict","--no-dangling")
+# Endpoint identity replacement at same path is not automatic authorization,
+# even when the previous receipt was already delivered.
+prior_gen=json.loads(remote("status").stdout)["generation"]
+old_receiver=root/"old-source-receiver.git";source_receiver.rename(old_receiver);init_receiver(source_receiver)
+nrecords=len(records())
+assert json.loads(remote("status").stdout)["state"]=="needs_reconfigure"
+assert send()["state"]=="needs_reconfigure" and not refs(source_receiver) and len(records())==nrecords
+assert local_config(source_receiver,"refs/heads/source")["generation"]>prior_gen
+assert send()["state"]=="delivered"
+assert remote_oid(old_receiver,"refs/heads/source")==GS and remote_oid(source_receiver,"refs/heads/source")==GS
+assert not refs(wrong)
 assert "DO_NOT_LOG_TEST_TOKEN" not in journal.read_text()
 print("GIT_MIRROR_REMOTE_TRANSPORT_PASS pooled="+pooled)
 PY

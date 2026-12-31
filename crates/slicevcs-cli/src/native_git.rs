@@ -115,6 +115,7 @@ pub(crate) struct Status {
     automatic: bool,
     remote_push_supported: bool,
     local_worker_supported: bool,
+    scoped_remote_worker_supported:bool,
     projection:Projection,
     projection_id:String,
     recorded_projection_id:Option<String>,
@@ -122,7 +123,7 @@ pub(crate) struct Status {
 impl From<Policy> for Status {
     fn from(p: Policy) -> Self {
         Self { enabled: p.enabled, configured: p.destination.is_some(), generation:p.generation, state: p.state(),
-            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux"),
+            destination:p.destination, bookmark:p.bookmark, automatic:false, remote_push_supported:false,local_worker_supported:cfg!(target_os="linux"),scoped_remote_worker_supported:cfg!(target_os="linux"),
             projection_id:p.projection.fingerprint(),recorded_projection_id:p.projection_id,projection:p.projection }
     }
 }

@@ -36,10 +36,16 @@ fn helper_identity(path:&Path)->Result<Helper>{
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 enum Endpoint{Https{url:String,helper:Option<Helper>},Ssh{url:String},Local{binding:RootBinding}}
 fn valid_dns(host:&str)->bool{
-    !host.is_empty()&&host.len()<=253&&!host.ends_with('.')&&host.split('.').all(|label|{
+    if host.is_empty()||host.len()>253||host.ends_with('.')||!host.split('.').all(|label|{
         !label.is_empty()&&label.len()<=63&&!label.starts_with('-')&&!label.ends_with('-')&&
         label.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')
-    })
+    }){return false;}
+    // Several clients interpret short/octal/hex numeric aliases as IPv4.
+    // Only canonical dotted-decimal literals are permitted in that family.
+    let numeric=host.split('.').all(|part|part.bytes().all(|b|b.is_ascii_digit())||
+        part.strip_prefix("0x").or_else(||part.strip_prefix("0X"))
+            .is_some_and(|hex|!hex.is_empty()&&hex.bytes().all(|b|b.is_ascii_hexdigit())));
+    !numeric||host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip|ip.to_string()==host)
 }
 fn canonical_url(input:&str)->Result<(String,&'static str)>{
     // Conservative unambiguous subset; reject credentials, query, fragment,
@@ -132,6 +138,13 @@ impl Endpoint{
     }
     fn url(&self)->String{match self{Self::Https{url,..}|Self::Ssh{url}=>url.clone(),Self::Local{binding}=>format!("file://{}",binding.path.display())}}
     fn protocol(&self)->&'static str{match self{Self::Https{..}=>"https",Self::Ssh{..}=>"ssh",Self::Local{..}=>"file"}}
+    fn identity_matches(&self)->bool{
+        match self{
+            Self::Https{helper:Some(h),..}=>helper_identity(&h.path).is_ok_and(|now|&now==h),
+            Self::Local{binding}=>root_binding(&binding.path).is_ok_and(|now|&now==binding),
+            _=>true,
+        }
+    }
     fn live_check(&self,owner:&Path,local:&Path)->Result<()>{
         match self{
             Self::Https{helper:Some(h),..}=>{
@@ -151,11 +164,11 @@ impl Endpoint{
                 // propagates the private hooksPath from its trusted stage.
                 let cfg=receiver.join("config");
                 let mut c=isolated_git();c.args(["config","--no-includes","--file"]).arg(cfg).args(["--name-only","--list"]);
-                let names=checked(c)?;
+                let names=checked(c).map_err(|_|invalid("cannot validate local receiver configuration"))?;
                 for key in names.lines(){if !matches!(key.to_ascii_lowercase().as_str(),
-                    "core.repositoryformatversion"|"core.filemode"|"core.bare"|"core.logallrefupdates"|"core.fsync"|"core.fsyncmethod"|
+                    "core.repositoryformatversion"|"extensions.objectformat"|"core.filemode"|"core.bare"|"core.logallrefupdates"|"core.fsync"|"core.fsyncmethod"|
                     "receive.denynonfastforwards"|"receive.denydeletes"){return Err(invalid("local receiver has unsupported config").into());}}
-                validate_destination(receiver)?;
+                validate_destination(receiver).map_err(|_|invalid("local receiver is not a qualified bare SHA-1 object database"))?;
                 super::worker::local_object_dirs(receiver)?;
                 match fs::symlink_metadata(receiver.join("hooks")){
                     Ok(m) if m.is_dir()=>for child in fs::read_dir(receiver.join("hooks"))?{
@@ -208,7 +221,7 @@ fn policy_state(remote:&RemotePolicy,local:&Policy)->&'static str{
     if !remote.enabled{"disabled"}else if remote.config.is_none(){"unconfigured"}
     else if remote.binding.is_none(){"needs_reconfigure"}
     else if !local.enabled{"local_disabled"}
-    else if !remote.config.as_ref().is_some_and(|c|c.matches_local(local)){"needs_reconfigure"}
+    else if !remote.config.as_ref().is_some_and(|c|c.matches_local(local)&&c.endpoint.identity_matches()){"needs_reconfigure"}
     else{"configured"}
 }
 #[derive(Debug,Serialize)]
@@ -730,7 +743,8 @@ mod tests{
     fn canonical_endpoint_rejects_embedded_credentials_and_helpers(){
         assert_eq!(canonical_url("https://GitHub.COM:443/o/r.git").unwrap(),("https://github.com/o/r.git".into(),"https"));
         assert_eq!(canonical_url("ssh://git@EXAMPLE.org:22/group/repo.git").unwrap(),("ssh://git@example.org/group/repo.git".into(),"ssh"));
-        for u in ["https://user:pass@github.com/o/r.git","ssh://git:pass@host/r.git","https://host/a%2fb","https://host/a?token=x","https://host/a#b","https://host/a/../b","https://host//b","https://host:0/a","file:///tmp/x","ext::helper","git@host:r","http://host/r"]{
+        assert_eq!(canonical_url("https://127.0.0.1:443/a.git").unwrap(),("https://127.0.0.1/a.git".into(),"https"));
+        for u in ["https://127.1/a","https://127.0.0.01/a","https://0x7f000001/a","ssh://git@0x7f.0.0.1/a","https://user:pass@github.com/o/r.git","ssh://git:pass@host/r.git","https://host/a%2fb","https://host/a?token=x","https://host/a#b","https://host/a/../b","https://host//b","https://host:0/a","file:///tmp/x","ext::helper","git@host:r","http://host/r"]{
             assert!(canonical_url(u).is_err(),"{u}");
         }
         assert!(exact_ref("refs/tags/x").is_err());assert!(exact_ref("refs/heads/main").is_ok());
