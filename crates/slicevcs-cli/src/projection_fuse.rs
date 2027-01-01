@@ -1,10 +1,10 @@
 //! Opt-in bounded regular-file staging over the immutable projection. No eager checkout.
 use std::{collections::HashMap, ffi::OsStr, io::{self, Seek, SeekFrom, Write}, os::unix::fs::MetadataExt, path::Path,
-    sync::Mutex, time::{Duration, SystemTime, UNIX_EPOCH}};
+    sync::{Arc, Mutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use fuser::{Filesystem, Request, ReplyEntry, ReplyAttr, ReplyData, ReplyOpen, ReplyDirectory,
     ReplyEmpty, ReplyWrite, ReplyCreate, RenameFlags, BsdFileFlags, TimeOrNow, Owner, WriteFlags, Errno, FopenFlags, Generation, INodeNo, FileHandle, FileAttr, FileType, OpenFlags, OpenAccMode, LockOwner};
 use jj_lib::{backend::{TreeId, TreeValue}, repo_path::{RepoPath, RepoPathBuf, RepoPathComponent}};
-use crate::projection::{Projection, FileEdit};
+use crate::projection::{Projection, FileEdit, ConflictFile};
 
 // Each successful callback publishes one full-file edit; deliberately cap the
 // touched file size (not the workspace), avoiding unbounded temporary data.
@@ -70,15 +70,21 @@ impl Fs {
     fn value(&self, node: &Node) -> io::Result<TreeValue> {
         futures::executor::block_on(self.view.value(&node.root, &node.path))
     }
+    // PROTOTYPE: None for every view but a conflicted fixed one.
+    fn conflict_file(&self, node: &Node) -> io::Result<Option<Arc<ConflictFile>>> {
+        futures::executor::block_on(self.view.conflict_file(&node.path))
+    }
     fn attr(&self, node: &Node, ino: INodeNo) -> io::Result<FileAttr> {
-        let (size, perm, nlink, kind) = match self.value(node)? {
+        let (size, perm, nlink, kind) = if let Some(file) = self.conflict_file(node)? {
+            (file.bytes.len() as u64, if file.executable {0o555} else {0o444}, 1, FileType::RegularFile)
+        } else { match self.value(node)? {
             TreeValue::Tree(_) => (0, if self.writable {0o755} else {0o555}, 2, FileType::Directory),
             TreeValue::GitSubmodule(_) => (0,0o555,2,FileType::Directory),
             TreeValue::File { id, executable, .. } =>
                 (self.view.file_len(&id)?, match (self.writable,executable) {(true,true)=>0o755,(true,false)=>0o644,(false,true)=>0o555,(false,false)=>0o444}, 1, FileType::RegularFile),
             TreeValue::Symlink(id) => (futures::executor::block_on(self.view.store.read_symlink(&node.path, &id))
                 .map_err(io::Error::other)?.len() as u64, 0o777, 1, FileType::Symlink),
-        };
+        }};
         Ok(FileAttr { ino, size, blocks: size.div_ceil(512), atime: UNIX_EPOCH, mtime: UNIX_EPOCH,
             ctime: UNIX_EPOCH, crtime: UNIX_EPOCH, kind, perm, nlink, uid: self.uid, gid: self.gid,
             rdev: 0, blksize: 4096, flags: 0 })
@@ -90,6 +96,11 @@ impl Fs {
         Ok(Node { root: parent.root.clone(), path: parent.path.join(name) })
     }
     fn read_file(&self, node: &Node, offset: u64, size: u32) -> io::Result<Vec<u8>> {
+        if let Some(file) = self.conflict_file(node)? {
+            let start = offset.min(file.bytes.len() as u64) as usize;
+            let end = start.saturating_add(size as usize).min(file.bytes.len());
+            return Ok(file.bytes[start..end].to_vec());
+        }
         let TreeValue::File { id, .. } = self.value(node)? else { return Err(invalid("not a regular file")); };
         if size > 8 * 1024 * 1024 { return Err(invalid("oversized read")); }
         let mut out = Vec::with_capacity(size as usize);
@@ -171,6 +182,15 @@ impl Fs {
             TreeValue::GitSubmodule(_)=>return Ok(entries),
             _=>return Err(invalid("not a directory")),
         };
+        if let Some(children) = futures::executor::block_on(self.view.conflict_list(&node.root, &node.path))? {
+            for (path, value) in children {
+                let name = path.split().ok_or_else(missing)?.1.to_fs_name().map_err(io::Error::other)?.to_owned();
+                let kind = match &value { Some(value) => kind(value)?, None => FileType::RegularFile };
+                let child = Node { root: node.root.clone(), path };
+                entries.push((self.inode(&child), kind, name));
+            }
+            return Ok(entries);
+        }
         let tree = futures::executor::block_on(self.view.store.get_tree(node.path.clone(), &id)).map_err(io::Error::other)?;
         for e in tree.entries_non_recursive() {
             let name = e.name().to_fs_name().map_err(io::Error::other)?;
@@ -208,9 +228,11 @@ impl Filesystem for Fs {
     fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
         if !self.writable {
             if flags.acc_mode() != OpenAccMode::O_RDONLY { reply.error(Errno::EROFS); return; }
-            match self.node(ino).and_then(|n| self.value(&n)) {
-                Ok(TreeValue::File { .. }) => reply.opened(FileHandle(ino.0), FopenFlags::FOPEN_DIRECT_IO),
-                Ok(_) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
+            let is_file = self.node(ino).and_then(|n| Ok(self.conflict_file(&n)?.is_some()
+                || matches!(self.value(&n)?, TreeValue::File { .. })));
+            match is_file {
+                Ok(true) => reply.opened(FileHandle(ino.0), FopenFlags::FOPEN_DIRECT_IO),
+                Ok(false) => reply.error(Errno::EISDIR), Err(e) => reply.error(eno(e))
             }
             return;
         }

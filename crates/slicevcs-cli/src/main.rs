@@ -497,11 +497,15 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             }
             let commit = store.get_commit_async(&id).await.map_err(user_error)?;
             let tree = commit.tree();
-            let root = tree.tree_ids().as_resolved().cloned()
-                .ok_or_else(|| user_error("Unresolved conflict tree cannot be projected"))?;
-            // Verify the actual immutable root exists before creating a mount.
-            store.get_tree(RepoPathBuf::root(), &root).await.map_err(user_error)?;
-            let view = projection::Projection::fixed(store,root).map_err(user_error)?;
+            let view = if let Some(root) = tree.tree_ids().as_resolved().cloned() {
+                // Verify the actual immutable root exists before creating a mount.
+                store.get_tree(RepoPathBuf::root(), &root).await.map_err(user_error)?;
+                projection::Projection::fixed(store,root).map_err(user_error)?
+            } else {
+                // PROTOTYPE: show the conflict markers of the on-disk working copy.
+                let style = helper.settings().get("ui.conflict-marker-style").map_err(user_error)?;
+                projection::Projection::fixed_conflicted(tree,style).map_err(user_error)?
+            };
             let path = helper.cwd().join(mountpoint);
             std::thread::spawn(move || projection_fuse::mount(view,&path))
                 .join().map_err(|_| user_error("Projection mount thread panicked"))?

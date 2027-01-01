@@ -1,11 +1,14 @@
 //! Projected working-copy foundation. Jujutsu owns history; SliceFS owns
 //! file manifests/chunks. Writable mode stages whole-file edits as immutable
 //! overlay roots; writable FUSE callbacks consume this same staging contract.
-use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use std::{collections::{BTreeMap, HashMap}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
+use futures::StreamExt;
 use async_trait::async_trait;
 use jj_core::object_id::ObjectId;
 use jj_lib::{
-    backend::{CopyId, TreeId, TreeValue, FileId},
+    backend::{CopyId, TreeId, TreeValue, FileId, MergedTreeValueExt},
+    conflicts::{ConflictMarkerStyle, ConflictMaterializeOptions, MaterializedTreeValue,
+        choose_materialized_conflict_marker_len, materialize_merge_result_to_bytes, materialize_tree_value},
     commit::Commit,
     merged_tree::MergedTree,
     merged_tree_builder::MergedTreeBuilder,
@@ -259,7 +262,7 @@ impl Projected {
     }
 
     pub fn projection(&self) -> Projection {
-        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace { state: self.state_path.clone(), control: self.workspace_path.clone() }, refreshed: Arc::default() }
+        Projection { store: self.tree.store().clone(), root: ProjectionRoot::Workspace { state: self.state_path.clone(), control: self.workspace_path.clone() }, refreshed: Arc::default(), conflict: None }
     }
 }
 
@@ -375,7 +378,17 @@ pub struct Projection {
     pub store: Arc<Store>,
     root: ProjectionRoot,
     refreshed: Arc<Mutex<Option<RefreshedChunks>>>,
+    // PROTOTYPE: set only for a fixed view of an unresolved tree.
+    conflict: Option<Arc<Conflicted>>,
 }
+struct Conflicted {
+    tree: MergedTree,
+    marker_style: ConflictMarkerStyle,
+    // A fixed view has one root, so the path is enough as the key.
+    files: Mutex<HashMap<RepoPathBuf, Arc<ConflictFile>>>,
+}
+/// PROTOTYPE: the text with markers of one conflicted file, kept in memory.
+pub struct ConflictFile { pub bytes: Vec<u8>, pub executable: bool }
 // A separately opened read-only inventory must keep its private scratch alive.
 // GC remains disabled; immutable objects from an earlier root remain readable.
 struct RefreshedChunks { chunks: chunk_store::ChunkStore, _scratch: tempfile::TempDir }
@@ -390,7 +403,58 @@ impl Projection {
         if id.as_bytes().len() != store.backend().empty_tree_id().as_bytes().len() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "wrong root tree id length"));
         }
-        Ok(Self { store, root: ProjectionRoot::Fixed(id), refreshed: Arc::default() })
+        Ok(Self { store, root: ProjectionRoot::Fixed(id), refreshed: Arc::default(), conflict: None })
+    }
+    /// PROTOTYPE: a fixed view of an unresolved tree. The first side's tree ID
+    /// only serves as the node key; all lookups go to the merged tree.
+    #[cfg(unix)]
+    pub fn fixed_conflicted(tree: MergedTree, marker_style: ConflictMarkerStyle) -> io::Result<Self> {
+        let mut view = Self::fixed(tree.store().clone(), tree.tree_ids().first().clone())?;
+        view.conflict = Some(Arc::new(Conflicted { tree, marker_style, files: Mutex::default() }));
+        Ok(view)
+    }
+    /// PROTOTYPE: the materialized text, or None when the path is not a conflict
+    /// between files. The same calls as the on-disk working copy.
+    pub async fn conflict_file(&self, path: &RepoPath) -> io::Result<Option<Arc<ConflictFile>>> {
+        let Some(conflict) = &self.conflict else { return Ok(None); };
+        if let Some(file) = conflict.files.lock().map_err(|_| io::Error::other("conflict cache poisoned"))?.get(path) {
+            return Ok(Some(file.clone()));
+        }
+        let value = conflict.tree.path_value(path).await.map_err(io::Error::other)?;
+        if value.is_resolved() || value.is_tree() { return Ok(None); }
+        let MaterializedTreeValue::FileConflict(file) = materialize_tree_value(&self.store, path, value, conflict.tree.labels())
+            .await.map_err(io::Error::other)? else {
+            return Err(unsupported("conflict that is not between files"));
+        };
+        let options = ConflictMaterializeOptions {
+            marker_style: conflict.marker_style,
+            marker_len: Some(choose_materialized_conflict_marker_len(&file.contents)),
+            merge: self.store.merge_options().clone(),
+        };
+        let bytes: Vec<u8> = materialize_merge_result_to_bytes(&file.contents, &file.labels, &options).into();
+        let file = Arc::new(ConflictFile { bytes, executable: file.executable.unwrap_or(false) });
+        conflict.files.lock().map_err(|_| io::Error::other("conflict cache poisoned"))?.insert(path.to_owned(), file.clone());
+        Ok(Some(file))
+    }
+    /// PROTOTYPE: the children of a folder in a conflicted view, from the leaf
+    /// paths of the merged tree. None as a value means a conflicted file.
+    pub async fn conflict_list(&self, root: &TreeId, dir: &RepoPath)
+        -> io::Result<Option<BTreeMap<RepoPathBuf, Option<TreeValue>>>> {
+        let Some(conflict) = &self.conflict else { return Ok(None); };
+        let mut children = BTreeMap::new();
+        let mut entries = conflict.tree.entries();
+        while let Some((path, value)) = entries.next().await {
+            let Some(tail) = path.strip_prefix(dir) else { continue; };
+            let mut components = tail.components();
+            let Some(first) = components.next() else { continue; };
+            let child = dir.join(first);
+            if components.next().is_some() {
+                children.insert(child, Some(TreeValue::Tree(root.clone())));
+            } else {
+                children.insert(child, value.map_err(io::Error::other)?.into_resolved().unwrap_or(None));
+            }
+        }
+        Ok(Some(children))
     }
     #[cfg(unix)]
     pub fn require_writable(&self) -> io::Result<()> {
@@ -436,6 +500,14 @@ impl Projection {
         }
     }
     pub async fn value(&self, root: &TreeId, path: &RepoPath) -> io::Result<TreeValue> {
+        if let Some(conflict) = &self.conflict {
+            return match conflict.tree.path_value(path).await.map_err(io::Error::other)?.into_resolved() {
+                Ok(value) => value.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "projected path not found")),
+                // The sides of this folder differ. Only its kind matters here.
+                Err(terms) if terms.is_tree() => Ok(TreeValue::Tree(root.clone())),
+                Err(_) => Err(unsupported("conflicted entry")),
+            };
+        }
         MergedTree::resolved(self.store.clone(), root.clone()).path_value(path).await
             .map_err(io::Error::other)?.into_resolved()
             .map_err(|_| unsupported("conflicted entry"))?
@@ -532,5 +604,40 @@ mod tests {
             assert!(validate_edit_path(RepoPath::from_internal_string(path).unwrap()).is_err(),"{path}");
         }
         assert!(validate_edit_path(RepoPath::from_internal_string("src/new.bin").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn prototype_markers_parse_back() {
+        use futures::AsyncReadExt;
+        use jj_lib::{conflict_labels::ConflictLabels, conflicts::{extract_as_single_hunk, update_from_content},
+            files::{FileMergeHunkLevel, MergeOptions}, merge::{Merge, SameChange}, signing::Signer};
+        futures::executor::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let backend = SliceBackend::init(directory.path(), false).unwrap();
+            let store = Store::new(Box::new(backend), Signer::new(None, vec![]),
+                MergeOptions { hunk_level: FileMergeHunkLevel::Line, same_change: SameChange::Accept });
+            let path = RepoPath::from_internal_string("f.txt").unwrap();
+            let mut ids = Vec::new();
+            for text in ["top\nleft\nbottom\n", "top\nbase\nbottom\n", "top\nright\nbottom\n"] {
+                ids.push(Some(store.write_file(path, &mut text.as_bytes()).await.unwrap()));
+            }
+            let ids = Merge::from_vec(ids);
+            let contents = extract_as_single_hunk(&ids, &store, path).await.unwrap();
+            let marker_len = choose_materialized_conflict_marker_len(&contents);
+            let options = ConflictMaterializeOptions { marker_style: ConflictMarkerStyle::Diff,
+                marker_len: Some(marker_len), merge: store.merge_options().clone() };
+            let text: Vec<u8> = materialize_merge_result_to_bytes(&contents, &ConflictLabels::unlabeled(), &options).into();
+            assert!(text.starts_with(b"top\n<<<<<<<"));
+
+            let unchanged = update_from_content(&ids, &store, path, &text, marker_len).await.unwrap();
+            assert_eq!(unchanged, ids);
+
+            let edited: &[u8] = b"top\nleft and right\nbottom\n";
+            let resolved = update_from_content(&ids, &store, path, edited, marker_len).await.unwrap();
+            let id = resolved.as_resolved().expect("one resolved file").clone().expect("a file");
+            let mut bytes = Vec::new();
+            store.read_file(path, &id).await.unwrap().read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, edited);
+        });
     }
 }
