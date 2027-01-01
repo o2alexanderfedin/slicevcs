@@ -14,7 +14,7 @@ outbox=.jj/repo/git-mirror-outbox-v1.json
 "$BIN" mirror observe | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["state"]=="unconfigured" and d["intent"] is None and not d["sender_supported"],d'
 test ! -e "$outbox"
 test ! -e .jj/repo/git-mirror-policy-v1.lock
-"$BIN" mirror configure "$root/mirror" --bookmark main > "$root/configured.json"
+"$BIN" mirror configure "$root/mirror" --bookmark main --mode full > "$root/configured.json"
 "$BIN" mirror observe | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["state"]=="blocked" and d["intent"]["native_head"] is None,d'
 test ! -e "$root/mirror"
 printf 'A\n' > file
@@ -75,7 +75,7 @@ test ! -e "$root/mirror"
 "$BIN" mirror disable
 "$BIN" mirror outbox | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["state"]=="disabled" and d["intent"] is None'
 "$BIN" mirror observe | python3 -c 'import json,sys;assert json.load(sys.stdin)["state"]=="disabled"'
-"$BIN" mirror configure "$root/other-mirror" --bookmark main > "$root/new-config.json"
+"$BIN" mirror configure "$root/other-mirror" --bookmark main --mode full > "$root/new-config.json"
 "$BIN" mirror enable
 "$BIN" mirror outbox | python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["state"]=="superseded" and d["intent"] is None,d'
 "$BIN" mirror observe > "$root/new.json"

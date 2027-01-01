@@ -90,7 +90,10 @@ def last_approval():return [r for r in records() if r["kind"]=="push_end"][-1]
 def receipt():return json.loads(remote("outbox").stdout)["journal"]["active"]
 def publish(i,first=False):
     pathlib.Path("src").mkdir(exist_ok=True);pathlib.Path("src/main.c").write_text(f"int main(void){{return {i};}}\n")
-    if first:pathlib.Path("private.bin").write_bytes(b"private unique remote-fixture payload\0")
+    if first:
+        pathlib.Path(".gitignore").write_text("private.bin\n")
+        pathlib.Path("private.bin").write_bytes(b"private unique remote-fixture payload\0")
+        call("file","track","--include-ignored","private.bin")
     call("commit","-m",f"native {i}")
     n=call("log","-r","@-","--no-graph","-T","commit_id").stdout.decode()
     call("bookmark","create" if first else "set","main","-r",n)
@@ -118,7 +121,7 @@ def finish(proc):
     assert b"DO_NOT_LOG_TEST_TOKEN" not in out+err
     return json.loads(out)
 # Local mirror independently works; remote unconfigured is strictly inert.
-A=publish(1,True);call("mirror","configure",str(mirror),"--bookmark","main")
+A=publish(1,True);call("mirror","configure",str(mirror),"--bookmark","main","--mode","full")
 GA=local_sync()
 assert send()["state"]=="unconfigured" and not remote_policy.exists() and not journal.exists() and not scratch.exists() and not audit.exists()
 # URL configuration canonicalizes explicit safe network URLs, never connects.
@@ -167,7 +170,7 @@ copied=root/"copied-native";copied.mkdir()
 def other(*args):
     return subprocess.run([binary,*args],cwd=copied,check=True,capture_output=True,timeout=30,env=env_for()).stdout
 other("init-slice")
-other("mirror","configure",str(root/"copied-local.git"),"--bookmark","main")
+other("mirror","configure",str(root/"copied-local.git"),"--bookmark","main","--mode","full")
 shutil.copyfile(remote_policy,copied/".jj/repo/git-mirror-remote-policy-v1.json")
 nrecords=len(records())
 assert json.loads(other("mirror","remote","status"))["state"]=="needs_reconfigure"
@@ -274,7 +277,7 @@ pathlib.Path("build-inputs").mkdir();pathlib.Path("build-inputs/version.txt").wr
 pathlib.Path("src/verify.c").write_text('#ifndef BUILD_MARKER\n#error required build input is missing\n#endif\n#include <stdio.h>\nint main(void){puts(BUILD_MARKER);return 0;}\n')
 pathlib.Path("private.bin").unlink()
 publish(11)
-call("mirror","configure",str(source),"--bookmark","main","--mode","source","--include","src","--include","build-inputs")
+call("mirror","configure",str(source),"--bookmark","main","--mode","gitignore")
 GS=local_sync(source)
 assert send()["state"]=="needs_reconfigure" and remote_oid(second)==GK
 local_config(source_receiver,"refs/heads/source")

@@ -7,6 +7,7 @@ on:
       - 'crates/slicevcs-cli/src/native_git/worker.rs'
       - 'crates/slicevcs-cli/src/native_git/remote.rs'
       - 'crates/slicevcs-cli/src/native_git/projection_policy.rs'
+      - 'crates/slicevcs-cli/src/native_git/gitignore.rs'
       - 'crates/slicevcs-cli/src/pack_pin.rs'
       - 'crates/slicevcs-cli/src/backend.rs'
       - 'crates/slicevcs-cli/src/pool.rs'

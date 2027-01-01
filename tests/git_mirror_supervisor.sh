@@ -85,7 +85,7 @@ try:
     assert not mirror.exists() and oid(receiver,"refs/heads/mirrored") is None
     assert json.loads(call("mirror","status").stdout)["state"]=="unconfigured"
     assert json.loads(remote("status").stdout)["state"]=="unconfigured"
-    call("mirror","configure",mirror,"--bookmark","main")
+    call("mirror","configure",mirror,"--bookmark","main","--mode","full")
     wait_for(lambda:local_version(1),"local config did not activate")
     remote("configure","--local-path",receiver,"--ref","refs/heads/mirrored")
     old=wait_for(lambda:delivered(1),"remote config did not activate")

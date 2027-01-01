@@ -1,27 +1,122 @@
-# Source-only Git projection (#80 / #71)
+# Git-standard ignore projection (#71)
 
-Full mirror remains the default mode of an explicitly configured destination. Source mode is a separate opt-in path-authorized projection of the selected native revision's whole reachable parent DAG. It does not preserve original Git commit/tree SHA-1s or signatures, and is not a native backup. Native SliceVCS retains all content, commit messages, signatures and binary history unchanged.
+New explicitly configured mirrors default to **gitignore**, not an application-defined
+source/binary/secret filter. Mirroring is enabled by default but inert without an
+explicit local destination and, separately, an authorized exact remote destination
+and ref. The user decides what to track, including binary files, generated data,
+dependencies, configuration, file names that resemble credentials, executables,
+symlinks and opaque Gitlinks. Local policy never analyzes or judges file contents.
+Native revisions and their payloads are unchanged.
 
 ```sh
-slicevcs mirror configure /local/separate-source.git --bookmark main --mode source \
-  --include src --include Cargo.toml --include build --exclude src/generated
+# New configuration: Git-ignore behavior by default
+slicevcs mirror configure /local/mirror.git --bookmark main
+slicevcs mirror worker --once
+# Complete Git-representable committed snapshot, ignoring all ignore rules
+slicevcs mirror configure /local/separate-full.git --bookmark main --mode full
+```
+
+## Git semantics and exact committed input
+
+- Evaluate each newly authored native commit parent-first, on its committed
+  regular .gitignore files from root and nested directories, with Git's actual
+  `check-ignore --no-index --stdin -z`. Directory pruning, negation and pattern
+  precedence follow Git, not a second glob syntax. Git ignores symlinked
+  .gitignore files. No uncommitted file, inherited Git environment, user-global
+  excludes, destination info/exclude, mutable worktree rules or hooks are
+  consulted. Machine-specific unversioned excludes would make replay
+  nondeterministic; express portable rules in committed .gitignore files.
+- Git-tracked paths remain tracked regardless of a later matching ignore rule.
+  The tracked set is the union of the actual projected Git parent trees (a
+  declared merge policy); a missing path in the current commit is removed.
+  Re-adding a deleted path makes it untracked until selected by the then-current
+  rules or force-added. Imported Git commits are already tracked history and
+  preserve their exact original SHA-1 objects/signatures, not re-filtered history.
+- There is no hardwired file-type, extension, filename, content, secret-marker
+  or per-file size rejection policy. Git-readable file bytes stream intact,
+  including executable mode, opaque Gitlink IDs and symlink targets (not
+  dereferenced). Native unrepresentable path/metadata limitations and the Git
+  receiver's actual policy/size limitations remain; resource safety limits on
+  staging/metadata fail the whole attempt instead of silently omitting files.
+- The projection does **not** guarantee confidentiality or sanitize commit
+  messages; normal Git history, author metadata and selected content can be
+  sensitive. Review what is tracked before authorizing any remote. A Git-ignore
+  rule does not erase already committed Git history; use a deliberately scoped
+  distinct repository for a new policy, never a silent rewrite.
+
+## Explicit force-add and replay
+
+Native file capture and projection tracking are separate operations. While
+upstream Jujutsu uses .gitignore when automatically snapshotting worktrees,
+native `file track --include-ignored` can deliberately capture an ignored file;
+native .slicevcsignore is separately tracked in
+[#87](https://github.com/o2alexanderfedin/slicevcs/issues/87).
+
+Git-style force-add for an already captured native file is recorded explicitly
+against its full **unprojected** immutable commit ID and exact repo-relative
+path; no custom glob or content allowlist. Before an automatic worker can
+project the commit, disable the mirror, commit the relevant native revision,
+record the force-add and re-enable:
+
+```sh
+slicevcs mirror disable
+# Capture the file in native history if the working-copy rules ignore it.
+slicevcs file track --include-ignored exact/path.bin
+slicevcs commit -m "Track the native artifact"
+REV=$(slicevcs log -r '@-' --no-graph -T commit_id)
+slicevcs bookmark set main -r "$REV"
+slicevcs mirror add -f --commit "$REV" -- exact/path.bin
+slicevcs mirror enable
 slicevcs mirror worker --once
 ```
 
-## Explicit authority and conservative defense in depth
+Multiple explicit paths may be supplied after `--`. The command verifies an
+indexed non-working-copy native revision and the presence of each exact file,
+symlink or gitlink before atomically persisting the root-bound intent. Already
+projected revision IDs cannot gain a different force-add meaning; if a worker
+won the race, publish a new native commit and record the decision before it is
+projected. Imported Git revisions are already tracked. The same root and its
+durable force-add intents reproduce the same projection on a fresh mirror;
+retain the policy as part of the projection configuration backup. A copied
+policy must be explicitly reauthorized for the new root, and force-add intents
+are never implicitly adopted there. A Git-ignore mirror read from a different
+root or policy is not a native backup. A separate mirror-only `rm --cached`
+operation (keep native data while removing tracking in future Git commits)
+is a follow-up; changing .gitignore alone does not untrack a Git path.
 
-- At least one normalized, exact case-sensitive repository-relative file/subtree **prefix** is required. Prefixes respect path-component boundaries (src matches src/a, not src-other). No glob/metacharacters, absolute paths, traversal, ambiguous empty segments or .git/.jj components. Repeated rules sort/deduplicate to a canonical policy. Exclusions override inclusions; default deny. Filtered-out trees are pruned before reading them; disallowed path payloads never reach the file reader or Git object generation.
-- Only regular files at explicitly included, not-excluded paths are candidates. Built-in case-insensitive common secret-path defenses reject .env variants, .ssh/.aws/.gnupg, secret/credentials components, several conventional credential filenames and private-key/container extensions. On allowed paths, inspect bounded content only: max file size defaults to 8 MiB (user configurable 1..64 MiB via --max-file-bytes); oversize omitted using content manifest length, invalid UTF-8 or NUL omitted, common PEM/SSH private-key marker text omitted. Skipped file IDs/reasons cached per policy. Symlinks and gitlinks omitted unconditionally in source v1, never dereferenced. Empty nested projected trees are omitted.
-- Secret/path and text checks **are not a secret scanner or confidentiality guarantee**. Allowed text may contain hardcoded secrets, encoded binary, personal data or proprietary content; user is responsible for allowlist/exclusions and reviewing destination before any future remote send. Author/committer names/email/time and native provenance IDs remain present. Commit descriptions are redacted to a constant by default; --keep-messages explicitly authorizes retaining messages, which may reveal sensitive content. No source signature bytes are emitted; source commits are explicitly new unsigned projections, not valid copies of signatures over different trees. Full-mode original imported raw Git OIDs/signatures remain unchanged.
+## Identity, migration and performance
 
-## Projection identity, ancestry and isolation
+The policy fingerprint is versioned independently of full mode. Older full
+policies with a missing ID retain their original meaning; existing full maps
+are unchanged. The old `--mode source --include/--exclude/--max-file-bytes`
+configuration is retired and remains decode-only. It reports
+`needs_reconfigure` and performs no local or outbound effects; configure a
+**new distinct local destination** in gitignore or full mode and separately
+authorize any remote. Existing full/source object databases and ref history
+are not purged, reused as an alternate for the new projection, or rewritten.
 
-The canonical projection fingerprint hashes separately versioned full/source semantics and normalized policy, and is persisted in policy, intent and destination map. Future changes to built-in secret/text/path/metadata semantics must bump the semantic version: an older recorded source ID is needs_reconfigure and requires an explicitly configured new destination; legacy absent ID is grandfathered only for full mode. source commits contain a distinct source-policy header and native provenance ID. Project each selected reachable native commit once (including empty projected commits), preserving actual ordered parents and author/committer representable metadata. Imported commits use the same **typed filtered native tree path**, never the imported whole-tree raw generation path. This intentionally changes imported SHA-1s whenever projected, preserving topology rather than raw identity.
+A force-add increments the policy generation, fencing old staged work; the
+destination map records exact applied commit/path decisions and refuses a
+mismatch against already mapped history. Tree cache identity binds native tree
+ID to the actual selected relative paths (including parent tracking), so the
+same native subtree in a different ignore context cannot leak a wrong cached
+tree. Blob/symlink caches remain content addressed; ignored payload bytes
+are never loaded unless selected elsewhere as an explicitly tracked identical
+blob. Git rules are evaluated by scratch directory skeleton + committed ignore
+files; no full file checkout. Mapped commits prune old ancestry, but each new
+commit currently scans metadata and Git parent path inventories: no constant
+time, large-monorepo or throughput claim.
 
-Map stores exact projection alongside root/bookmark binding; source tree cache keys combine native tree ID and hash of full path context because identical native trees can be included differently at two locations. Source skips and empty projected subtrees are policy-specific. No previous full/different-filter alternate, map, ref, credentials or loose objects are reused. Changing mode or filter requires a distinct new bare destination/ref; no existing object DB purge or forced rewrite. Existing platform-local scope, root authorization, generation fences and failure semantics still apply. The worker's private staging and actual destination map must match the same canonical projection. A filter change while old projection is paused invalidates generation, aborts old attempt at publication fence, and only the newly authorized target may receive new objects. The old destination is retained unchanged rather than purged.
+## Qualification scope
 
-For source candidate bytes, separate bounded inspection from staged raw-byte budget. Count excluded paths, skipped content/cache hits and inspected bytes. Path-denied entries never load the payload; allowed regular file bytes can be inspected and excluded by text/key-marker test, and **never** passed to Git in that case. Whole-map/inventory startup remains O(existing metadata), no CI/compression performance claim.
-
-## Qualification
-
-Run real local hosted exact binary in standalone/pooled × legacy/packed: source scripts/executable bit, deleted unique excluded binary in history, text secret-path/key-marker defenses, allowed path binary and size limit, symlink omission, excluded subtree despite same native tree reused under included/excluded contexts, ordered merge and source clone, default message redaction and explicit message opt-in, stale projection semantic fingerprint in policy/map refusal, incremental files-written map and stable canonical mapping across independent destinations/reordered rules. Verify excluded unique blob OIDs absent from **entire** Git object database (including unreachable), full mirror retains each original data blob, and source cannot reuse full/different-filter destination. Stage barrier changes projection generation while old worker active; old map/ref/object inventory unchanged, new destination absent until authorized under new policy. Independent test-only SliceBackend read-file trace proves path-excluded and oversize payloads never read. Test-only Git staging shim audits every actual hash-object raw-input OID while forwarding exact bytes to real Git: no disallowed unique payload OIDs staged; initial staging has no alternate and incremental only the exact same-source-policy destination alternate, never the full mirror. Imported signed synthetic fixture uses new projected SHA IDs and retains four-commit topology, omits original raw signature and message, Gitlink, symlink, private blob and unrelated branch. Existing full export/worker, pin, observer and Rust tests are rerun. No actual remote transport, Mac Pro/FUSE or general GC qualification.
+The real CLI fixture compares each projected tree with an independent real Git
+index using `git add -A` and `git add -f`, exercises standalone/pooled and
+legacy/packed, nested rules, negation, tracked-rule changes, deletion and
+recreation, forced path validity and replay, ordinary arbitrary binary and
+large files, symlink/mode/name preservation, imported original history, legacy
+inert policy, new-destination migration fence, and ignored historical object
+absence. The independent local remote fixture retains existing authenticated
+transport and exact-SHA build closure checks with the Git-ignore projection.
+Passing hosted runs must be linked from the PR; this document specifies the
+qualification, not a claim that the new candidate already passed all gates.
+No real external endpoint, Mac Pro, native GC or general production claim.

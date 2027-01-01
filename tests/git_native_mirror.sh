@@ -19,7 +19,7 @@ test ! -e .jj/repo/git-mirror-policy-v1.json
 test ! -e .jj/repo/git-mirror-policy-v1.lock
 "$BIN" mirror disable | python3 -c 'import json,sys;assert not json.load(sys.stdin)["enabled"]'
 "$BIN" mirror sync | python3 -c 'import json,sys;assert json.load(sys.stdin)["state"]=="disabled"'
-"$BIN" mirror configure "$root/mirror" --bookmark main | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["configured"] and not s["enabled"]'
+"$BIN" mirror configure "$root/mirror" --bookmark main --mode full | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["configured"] and not s["enabled"]'
 "$BIN" mirror sync | python3 -c 'import json,sys;assert json.load(sys.stdin)["state"]=="disabled"'
 test ! -e "$root/mirror"
 "$BIN" mirror enable | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["enabled"] and s["configured"]'
@@ -108,11 +108,11 @@ if "$BIN" mirror sync; then echo 'divergence silently overwritten'; exit 1; fi
 test "$(git --git-dir="$root/mirror" rev-parse main)" = "$GA"
 # Nor may a mirror directory be adopted or an existing path overwritten.
 mkdir "$root/occupied"; printf untouched > "$root/occupied/sentinel"
-if "$BIN" mirror configure "$root/occupied" --bookmark main; then exit 1; fi
+if "$BIN" mirror configure "$root/occupied" --bookmark main --mode full; then exit 1; fi
 test "$(cat "$root/occupied/sentinel")" = untouched
 # An independent native root cannot reuse a mirror owned by another root.
 mkdir "$root/other"
-(cd "$root/other"; "$BIN" init-slice "${mode[@]}"; if "$BIN" mirror configure "$root/mirror" --bookmark main; then exit 1; fi)
+(cd "$root/other"; "$BIN" init-slice "${mode[@]}"; if "$BIN" mirror configure "$root/mirror" --bookmark main --mode full; then exit 1; fi)
 # Original imported parent OID, binary, executable and symlink survive a
 # new native commit. A non-ancestor side-branch's unique object stays absent.
 mkdir "$root/original-work"
@@ -141,7 +141,7 @@ printf 'new native\n' > native-file
 "$BIN" commit -m 'native child'
 NATIVE=$("$BIN" log -r '@-' --no-graph -T commit_id)
 "$BIN" bookmark set main -r "$NATIVE"
-"$BIN" mirror configure "$root/imported-mirror" --bookmark main
+"$BIN" mirror configure "$root/imported-mirror" --bookmark main --mode full
 "$BIN" mirror sync > "$root/imported.json"
 GI=$(python3 -c 'import json,sys;d=json.load(sys.stdin);assert d["state"]=="synced";print(d["git_head"])' < "$root/imported.json")
 test "$(git --git-dir="$root/imported-mirror" rev-parse "$GI^")" = "$ORIGINAL"
