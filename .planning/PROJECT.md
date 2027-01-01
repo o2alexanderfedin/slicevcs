@@ -13,6 +13,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 **Goal:** A user can compare, merge, rebase, revert and undo work locally, with explicit conflicts and no lost history.
 
 **Target features:**
+- Finish work already started: pool lease fix ([#91](https://github.com/o2alexanderfedin/slicevcs/issues/91), PR #92) and native `.slicevcsignore` ([#87](https://github.com/o2alexanderfedin/slicevcs/issues/87), PR #90)
 - Storage and VCS contract: written decision record, contract tests, version refusal and migration rules ([#6](https://github.com/o2alexanderfedin/slicevcs/issues/6))
 - Status, tree diff with renames, and path history ([#4](https://github.com/o2alexanderfedin/slicevcs/issues/4))
 - Deterministic three-way merge with explicit conflicts ([#11](https://github.com/o2alexanderfedin/slicevcs/issues/11))
@@ -37,6 +38,8 @@ Saved history is never silently lost or changed: any committed state can be foun
 
 ### Active
 
+- [ ] Pool lease is released at its final owner (#91, PR #92)
+- [ ] Native `.slicevcsignore` with Git-compatible rules (#87, PR #90)
 - [ ] Documented, tested storage and VCS contract (#6)
 - [ ] Status, rename-aware diff and path history (#4)
 - [ ] Deterministic three-way merge with explicit conflicts (#11)
@@ -49,13 +52,12 @@ Saved history is never silently lost or changed: any committed state can be foun
 - Garbage collection, pruning and cache eviction (#3): stays disabled until retention is proven (M5)
 - Full POSIX or IDE compatibility: only a defined subset is supported in pre-alpha
 - Production readiness, performance or cost claims: no evidence yet (#7)
-- Native `.slicevcsignore` (#87) and the pool lease fix (#91): already in progress in PRs #90 and #92
 
 ## Context
 
 - GitHub issues are the backlog and hold the full acceptance criteria. Requirements here link to them and do not replace them.
 - Jujutsu owns commits, operations, bookmarks and op heads. The CLI is a Jujutsu subcommand host, so some merge, rebase and undo behavior may already be available. Check that before building anything new.
-- Main code: `crates/slicevcs-cli/src/`. Codebase map: `.planning/codebase/`, made at `b8811db`. v0.3.0 is on `main`; its back-merge into `develop` is PR #94.
+- Main code: `crates/slicevcs-cli/src/`. Codebase map: `.planning/codebase/`, made at `b8811db`. v0.3.0 is released and merged back into `develop` (PR #94).
 - Product docs: `docs/prd.md`, `docs/architecture.md`, `docs/roadmap.md`.
 - Most shell suites in `tests/` do not run in hosted CI.
 
@@ -73,6 +75,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
 | v0.4.0 covers #6, #4, #11, #10 and #65 | Roadmap M3 chain; #8 and #9 wait on #5 and #14 | — Pending |
+| #87 and #91 added to v0.4.0 | Partly done issues are selected too; both have tested draft PRs to finish | — Pending |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution
