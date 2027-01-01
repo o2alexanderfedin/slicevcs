@@ -120,7 +120,7 @@ status: complete
 | `slicefs_format_5` | SliceFS, pool | plain | pass |
 | `slicefs_format_6` | SliceFS, pool | packed | pass |
 
-Each test writes files of 0 bytes, 1 byte, 64 KiB + 1, 1 MiB + 1 and 3 MiB, and a copy of the 64 KiB + 1 file with one bit changed. It also writes the empty tree, a tree with a folder, a tree with files and a symlink, and a commit.
+Each test writes files of 0 bytes, 1 byte, 64 KiB + 1, 1 MiB + 1 and 3 MiB, and a copy of the 64 KiB + 1 file with one bit changed. It also writes the empty tree, a folder with one executable file, a root tree with a file, a symlink and that folder, and a commit.
 
 ## Test time
 
@@ -149,8 +149,8 @@ The push of `e89c631` also sent the four local commits of plan 01-03.
 
 ## Verification
 
-- All verify commands of both tasks exit 0. Each ran while HEAD was the pushed commit.
-- Task 1 counts: `content: Arc<dyn Content>` 1, `_chunks:&ChunkStore` 0.
+- The five hosted-run verify commands exit 0. Each ran while HEAD was the pushed commit.
+- The two Task 1 counts are as expected: `content: Arc<dyn Content>` 1, `_chunks:&ChunkStore` 0 (`grep -c` exits 1 for a count of 0).
 - The contract run compared its `RESULT` lines with `tests/contract_expected.txt` and passed. The file did not change.
 
 ## Decisions Made
@@ -163,7 +163,7 @@ No auto-fixed issues. One note: the commit trailer is `Claude Opus 5.6`, as the 
 
 ## Issues Encountered
 
-None.
+- `state.update-progress` was skipped by the tool again (`phase scope is unscoped`), so STATE.md still shows 0% with 4 of 7 plans done.
 
 ## Not Verified
 
