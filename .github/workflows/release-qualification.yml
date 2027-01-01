@@ -122,7 +122,7 @@ jobs:
               echo "FAILED  $name (exit $rc)"; failed+=("$name")
             fi
           }
-          fixed() { bash "$TESTS/smoke.sh" && bash "$TESTS/fixed_revision_mount.sh"; }
+          fixed() { mkdir "$WORKROOT/logs" && bash "$TESTS/smoke.sh" && bash "$TESTS/fixed_revision_mount.sh"; }
           export -f fixed
           check fixed-revision FIXED_REVISION_FUSE_PASS bash -c fixed
           check tranche3 PRODUCT_TRANCHE3_FUSE_PASS bash "$TESTS/product_tranche3.sh"
