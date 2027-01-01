@@ -46,6 +46,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 - [ ] Deterministic three-way merge with explicit conflicts (#11)
 - [ ] Rebase, cherry-pick, revert and recovery (#10)
 - [ ] Git mirror remaining acceptance, including rewritten and conflicted history (#71)
+- [ ] Warn when saving files with permissions that cannot be restored (#95, warning only)
 - [ ] Every third-party crate in a release package has its license notice (#65)
 
 ### Out of Scope
@@ -80,6 +81,11 @@ Saved history is never silently lost or changed: any committed state can be foun
 | #87 and #91 added to v0.4.0 | Partly done issues are selected too; both have tested draft PRs to finish | — Pending |
 | #71 added to v0.4.0 | Close to done, and merge and rebase affect the mirror | — Pending |
 | PR #90 is finished in another session | Avoids two sessions changing the same branches | — Pending |
+| Binary merges: patch the pinned Jujutsu to report a conflict on NUL bytes | Covers merge, rebase and revert; uses the patch method from PR #90 | — Pending |
+| Rename/delete and rename/rename are real conflicts | Matches Git; a deletion must not be lost silently | — Pending |
+| Local rewrites are allowed; publishing and mirroring are guarded | Matches Git | — Pending |
+| Projected workspaces open conflicted commits and show markers | Matches Git; must be proven practical in phase 1 | — Pending |
+| Features Jujutsu cannot store are tracked in #95 to #101 | Only the permissions warning from #95 is in v0.4.0 | — Pending |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution
