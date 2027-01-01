@@ -18,6 +18,7 @@ on:
       - 'tests/git_mirror_worker.sh'
       - 'tests/git_mirror_source.sh'
       - 'tests/git_mirror_remote.sh'
+      - 'tests/git_mirror_network.sh'
       - 'tests/git_export_roundtrip.sh'
       - '.github/workflows/native-git-mirror.yml'
       - 'Cargo.lock'
@@ -43,7 +44,7 @@ jobs:
           path: slicevcs
           persist-credentials: false
       - name: Native build dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make openssh-server openssl
       - name: Verify pin and build and test real sources
         working-directory: slicevcs
         env:
@@ -71,3 +72,4 @@ jobs:
             PACKED_TREES="$packed" bash tests/git_mirror_source.sh
             PACKED_TREES="$packed" bash tests/git_mirror_remote.sh
           done
+          bash tests/git_mirror_network.sh
