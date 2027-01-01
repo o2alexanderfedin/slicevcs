@@ -19,6 +19,8 @@ on:
       - 'tests/git_mirror_source.sh'
       - 'tests/git_mirror_remote.sh'
       - 'tests/git_mirror_network.sh'
+      - 'tests/git_mirror_supervisor.sh'
+      - 'scripts/mirror-supervise.py'
       - 'tests/git_export_roundtrip.sh'
       - '.github/workflows/native-git-mirror.yml'
       - 'Cargo.lock'
@@ -73,3 +75,4 @@ jobs:
             PACKED_TREES="$packed" bash tests/git_mirror_remote.sh
           done
           bash tests/git_mirror_network.sh
+          SUPERVISOR="$PWD/scripts/mirror-supervise.py" bash tests/git_mirror_supervisor.sh

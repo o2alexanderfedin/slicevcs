@@ -148,14 +148,20 @@ fn durable_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     File::open(dir)?.sync_all()?;
     Ok(())
 }
-fn lock(repo_path: &Path) -> Result<File> {
+fn lock(repo_path:&Path)->Result<File>{lock_with_timeout(repo_path,std::time::Duration::ZERO)}
+fn control_lock(repo_path:&Path)->Result<File>{lock_with_timeout(repo_path,std::time::Duration::from_secs(2))}
+fn lock_with_timeout(repo_path:&Path,timeout:std::time::Duration)->Result<File>{
     let path=repo_path.join("git-mirror-policy-v1.lock");
     if let Ok(m)=fs::symlink_metadata(&path) {
         if !m.is_file() || m.file_type().is_symlink(){return Err(invalid("invalid mirror policy lock").into());}
     }
     let f=OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
-    f.try_lock().map_err(|_|io::Error::other("mirror policy or sync already in use"))?;
-    Ok(f)
+    let start=std::time::Instant::now();
+    loop{
+        if f.try_lock().is_ok(){return Ok(f);}
+        if start.elapsed()>=timeout{return Err(io::Error::other("mirror policy or sync already in use").into());}
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 fn load_policy(repo_path:&Path)->Result<Policy>{
     let mut p=read_json::<Policy>(&repo_path.join(POLICY))?.unwrap_or_default();
@@ -169,16 +175,21 @@ fn load_policy(repo_path:&Path)->Result<Policy>{
     }
     Ok(p)
 }
+pub(crate) fn validate_policy_root(repo_path:&Path)->Result<()>{
+    let store=repo_path.join("store");
+    crate::store_format::validate_mode(&store)?;
+    type_marker(&store,SliceBackend::NAME)
+}
 pub(crate) fn status(repo_path:&Path)->Result<Status>{Ok(load_policy(repo_path)?.into())}
 pub(crate) fn set_enabled(repo_path:&Path,enabled:bool)->Result<Status>{
-    let _guard=lock(repo_path)?;
+    let _guard=control_lock(repo_path)?;
     let mut p=load_policy(repo_path)?;
     if p.enabled!=enabled {p.advance()?;p.enabled=enabled;durable_json(&repo_path.join(POLICY),&p)?;}
     Ok(p.into())
 }
 pub(crate) fn configure(repo_path:&Path,workspace_root:&Path,path:&Path,bookmark:String,projection:Projection)->Result<Status>{
     crate::ref_publication::check_name(&bookmark)?;projection.validate()?;
-    let _guard=lock(repo_path)?;
+    let _guard=control_lock(repo_path)?;
     let binding=root_binding(repo_path)?;
     let owner=binding.path.clone();
     let root=workspace_root.canonicalize()?;

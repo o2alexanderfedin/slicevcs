@@ -298,6 +298,24 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 writer.write_all(b"\n").map_err(user_error)?;
                 return Ok(());
             }
+            // Policy-only control must work while native writers and both
+            // supervised mirror workers run. Validate the native metadata
+            // marker without instantiating a backend or taking its writer lease.
+            if matches!(&command,MirrorCommand::Status|MirrorCommand::Enable|MirrorCommand::Disable){
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror policy uses current published operations only"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                native_git::validate_policy_root(&repo_path).map_err(user_error)?;
+                let value=match command{
+                    MirrorCommand::Status=>native_git::status(&repo_path),
+                    MirrorCommand::Enable=>native_git::set_enabled(&repo_path,true),
+                    MirrorCommand::Disable=>native_git::set_enabled(&repo_path,false),
+                    _=>unreachable!(),
+                }.map_err(user_error)?;
+                let mut writer=ui.stdout_formatter();
+                serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
             let workspace=helper.load_workspace()?;
             let loader=workspace.repo_loader();
             if loader.store().backend_impl::<SliceBackend>().is_none(){
@@ -318,9 +336,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                     };
                     serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark,projection).map_err(user_error)?)
                 },
-                MirrorCommand::Status=>serde_json::to_value(native_git::status(repo_path).map_err(user_error)?),
-                MirrorCommand::Disable=>serde_json::to_value(native_git::set_enabled(repo_path,false).map_err(user_error)?),
-                MirrorCommand::Enable=>serde_json::to_value(native_git::set_enabled(repo_path,true).map_err(user_error)?),
+                MirrorCommand::Status|MirrorCommand::Disable|MirrorCommand::Enable=>unreachable!(),
                 MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),
                 MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}=>unreachable!(),
                 #[cfg(unix)]

@@ -231,7 +231,7 @@ fn status_of(r:RemotePolicy,p:&Policy)->Status{
 }
 pub(crate) fn status(repo:&Path)->Result<Status>{let p=load_policy(repo)?;Ok(status_of(load_remote(repo)?,&p))}
 pub(crate) fn set_enabled(repo:&Path,enabled:bool)->Result<Status>{
-    let _guard=lock(repo)?;let local=load_policy(repo)?;let mut p=load_remote(repo)?;
+    let _guard=control_lock(repo)?;let local=load_policy(repo)?;let mut p=load_remote(repo)?;
     if p.enabled!=enabled{advance(&mut p)?;p.enabled=enabled;durable_json(&repo.join(REMOTE_POLICY),&p)?;}
     Ok(status_of(p,&local))
 }
@@ -242,7 +242,7 @@ pub(crate) fn configure(repo:&Path,url:Option<&str>,local_path:Option<&Path>,ref
         _=>return Err(invalid("configure requires exactly one HTTPS/SSH URL or explicit local bare receiver; helper only for HTTPS").into()),
     };
     exact_ref(&reference)?;validate_ref_name(reference.strip_prefix("refs/heads/").ok_or_else(||invalid("invalid branch ref"))?)?;
-    let _guard=lock(repo)?;let local=load_policy(repo)?;
+    let _guard=control_lock(repo)?;let local=load_policy(repo)?;
     if !local.active(){return Err(invalid("configure an authorized local mirror first").into());}
     let binding=root_binding(repo)?;
     let config=RemoteConfig{endpoint,reference,local_destination:local.destination.clone().ok_or_else(||invalid("missing local destination"))?,
