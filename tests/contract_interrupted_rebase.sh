@@ -123,6 +123,14 @@ for variant in clean staged; do
         content_result "$key.updated.staged_read" "$BIN" project-read d.txt
         observe "$key: commits that hold the staged file" "$BIN" log --ignore-working-copy -r 'files("d.txt")' --no-graph -T 'commit_id ++ "\n"'
         result "$key.updated.commits_with_staged_file" "$(printf '%s' "$observed_out" | grep -c . || true)"
+        holder=$(head -n 1 <<< "$observed_out")
+        history_result "$key.updated"
+        # The way back: read the file from that commit, then restore it into @.
+        content_result "$key.recover.show" "$BIN" file show --ignore-working-copy -r "$holder" d.txt
+        run "$key.recover.restore" "$BIN" restore --from "$holder" d.txt
+        content_result "$key.recover.staged_read" "$BIN" project-read d.txt
+        files_result "$key.recover.wc_files" @
+        continue
     fi
     history_result "$key.updated"
 done
@@ -134,6 +142,22 @@ kill_output() {
     local line
     while IFS= read -r line; do kill_line "  $line"; done \
         <<< "$(head -n 8 <<< "${observed_out//"$WORKROOT"/[work]}")"
+}
+# kill_end: update the working copy if it is stale, and report what is left.
+kill_end() {
+    observe "$window: update-stale" "$BIN" workspace update-stale
+    kill_line "update-stale exit $observed_rc"
+    kill_output
+    observe "$window: status after update-stale" "$BIN" status
+    kill_line "status after update-stale exit $observed_rc"
+    kill_line "files on disk after update-stale: $(disk_files)"
+    observe "$window: files of @" files_of @
+    kill_line "files of @: $observed_out"
+    observe "$window: divergent" "$BIN" log --ignore-working-copy -r 'divergent()' --no-graph \
+        -T 'if(current_working_copy, "@", "not @") ++ " changes " ++ diff.files().map(|f| f.path()).join(",") ++ "\n"'
+    kill_line "divergent commits: $(printf '%s' "$observed_out" | grep -c . || true)"
+    kill_output
+    kill_line "op heads at the end: $(heads_count)"
 }
 # look: ref-state and status, which is what a user runs next.
 look() {
@@ -180,10 +204,7 @@ if kill_at "$(realpath "$old")" rebase -s "$B" -d "$A"; then
     look
     observe "$window: ref-state after status" "$BIN" ref-state keep
     kill_line "ref-state after status exit $observed_rc"
-    observe "$window: files of @" files_of @
-    kill_line "files of @: $observed_out"
-    observe "$window: divergent" "$BIN" log --ignore-working-copy -r 'divergent()' --no-graph -T 'commit_id ++ "\n"'
-    kill_line "divergent commits: $(printf '%s' "$observed_out" | grep -c . || true)"
+    kill_end
 fi
 
 # Window 2: the operation is published and the working copy is being updated.
@@ -200,14 +221,6 @@ if kill_at "$(realpath b.txt)" rebase -r @ -d "$A"; then
     kill_line "op heads after the kill: $(heads_count)"
     kill_line "files on disk: $(disk_files)"
     look
-    observe "$window: update-stale" "$BIN" workspace update-stale
-    kill_line "update-stale exit $observed_rc"
-    observe "$window: status after update-stale" "$BIN" status
-    kill_line "status after update-stale exit $observed_rc"
-    kill_line "files on disk after update-stale: $(disk_files)"
-    observe "$window: files of @" files_of @
-    kill_line "files of @: $observed_out"
-    observe "$window: divergent" "$BIN" log --ignore-working-copy -r 'divergent()' --no-graph -T 'commit_id ++ "\n"'
-    kill_line "divergent commits: $(printf '%s' "$observed_out" | grep -c . || true)"
+    kill_end
 fi
 finish interrupted_rebase
