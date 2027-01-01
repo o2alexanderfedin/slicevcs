@@ -691,6 +691,8 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
     if !p.active(){return Ok(inert(&p));}
+    // Refuse an unknown outbox before the mirror changes, not after.
+    outbox_at(repo_path)?;
     let destination=p.destination.as_deref().ok_or_else(||invalid("missing local destination"))?;
     let bookmark=p.bookmark.as_deref().ok_or_else(||invalid("missing selected bookmark"))?;
     validate_ref_name(bookmark)?;

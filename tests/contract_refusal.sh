@@ -54,7 +54,7 @@ for change in none same content mode link folder; do
     fi
 done
 
-failures=0
+failures=0 refused=0
 fail() {
     printf 'FINDING %s: %s\n' "$label" "$*"
     failures=$((failures + 1))
@@ -135,7 +135,14 @@ refuse() {
     manifest "${folders[@]}" > "$WORKROOT/now"
     cmp -s "$WORKROOT/before" "$WORKROOT/now" || fail 'the folders differ after the original is back'
     controls
-    if [[ $failures == "$failed_before" ]]; then printf 'REFUSED %s\n' "$label"; fi
+    report_refused
+}
+# report_refused: uses label and failed_before.
+report_refused() {
+    if [[ $failures == "$failed_before" ]]; then
+        printf 'REFUSED %s\n' "$label"
+        refused=$((refused + 1))
+    fi
 }
 
 # The changes.
@@ -270,6 +277,46 @@ metadata=("$dir/imported/.jj")
 manifest_file="$store/git-import-v1/manifest.json"
 refuse import_schema 'unknown import manifest version' "$manifest_file" next_schema "$manifest_file"
 
+# An unknown mirror outbox stops sync before the Git mirror changes. The bookmark
+# has moved, so a sync that reads the outbox too late would move the Git ref.
+new_repository mirror 1
+label="mirror_outbox format=$format"
+failed_before=$failures
+mirror="$dir/mirror.git"
+"$BIN" bookmark create main -r "$BASE"
+"$BIN" mirror configure "$mirror" --bookmark main --mode full
+"$BIN" mirror enable
+"$BIN" mirror sync
+printf 'next\n' > f.txt
+"$BIN" commit -m next
+"$BIN" bookmark set main -r '@-'
+old_ref=$(git --git-dir="$mirror" rev-parse main)
+file="$repo/.jj/repo/git-mirror-outbox-v1.json"
+folders=("$store" "$mirror")
+cp -p -- "$file" "$WORKROOT/original"
+sed -i 's/"schema": *1,/"schema":2,/' "$file"
+if cmp -s "$WORKROOT/original" "$file"; then
+    echo "FATAL $label: the outbox was not changed"
+    exit 1
+fi
+cp -p -- "$file" "$WORKROOT/altered"
+manifest "${folders[@]}" > "$WORKROOT/changed"
+for try in 1 2; do
+    observe "$label try $try: mirror sync" "$BIN" mirror sync
+    if [[ $observed_rc == 0 || $observed_out != *'invalid mirror outbox record'* ]]; then
+        fail "try $try did not refuse with: invalid mirror outbox record"
+    fi
+    unchanged "try $try"
+    cmp -- "$WORKROOT/altered" "$file" || fail "try $try changed the outbox"
+done
+cp -- "$WORKROOT/original" "$file"
+"$BIN" mirror sync
+if [[ $(git --git-dir="$mirror" rev-parse main) == "$old_ref" ]]; then
+    echo "FATAL $label: sync with the original outbox did not move the Git ref"
+    exit 1
+fi
+report_refused
+
 # A publication receipt with an unknown name is ignored today, not refused: a
 # repeated request is no longer recognized. The pinned Jujutsu does not check a
 # hash when it reads an operation file.
@@ -328,6 +375,8 @@ cmp -s "$WORKROOT/before" "$WORKROOT/now" || fail 'the folders differ after the 
 published already_published
 if [[ $failures == "$failed_before" ]]; then printf 'IGNORED %s\n' "$label"; fi
 
+# A removed or skipped input must not pass unseen.
+if [[ $refused != 50 ]]; then fail "$refused inputs were refused, not 50"; fi
 if [[ $failures != 0 ]]; then
     echo "$failures checks failed"
     exit 1

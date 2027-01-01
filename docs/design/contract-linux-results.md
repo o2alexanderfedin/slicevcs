@@ -15,7 +15,8 @@ describe what SliceVCS does now, not what it should do.
    `update-stale` says `(divergent)` but does not name the file. See
    "Interrupted rebase".
 2. Present behavior that the decisions for Phase 3 change:
-   - Two edits of one binary file are joined without a conflict (MERG-01).
+   - Two edits of one binary file are joined without a conflict when they change
+     separate lines (MERG-01).
    - Rename/delete and rename/rename give no conflict (MERG-02, MERG-03).
    - A projected workspace publishes an operation with a conflicted `@` and then
      refuses to open it (MERG-06, MERG-07).

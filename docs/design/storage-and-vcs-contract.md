@@ -83,7 +83,8 @@ Merge rules. What SliceVCS does today is in
 
 - **Phase 3**: a NUL byte on any side makes two different edits of a file a
   conflict, also in rebase and revert. This needs a patch to the pinned
-  Jujutsu. Today such edits are joined without a conflict.
+  Jujutsu. Today such edits are joined without a conflict when they change
+  separate lines.
 - **Phase 3**: rename/delete and rename/rename are conflicts when the content
   did not change. Today they are not.
 - **Phase 3**: the user's own version of a binary file is the first side: the
@@ -204,7 +205,7 @@ Other names are Rust tests
 | Publication receipt: operation attribute `slicevcs.ref-publication.v1` | `v1` | An unknown name is ignored, not refused; the retry ends as "Stale publication operation". `contract_refusal` `receipt_name` | None; a new name must also still read `v1`. | Older versions do not see newer receipts, so they do not recognize a retry. |
 | Mirror policy `.jj/repo/git-mirror-policy-v1.json` | schema 1 | Refused. `refuses_unknown_mirror_policy_schema` | None. | Use the writing version. |
 | Mirror map `<destination>/SLICEVCS_MIRROR_MAP_V1.json` | schema 1 | Refused. `refuses_unknown_mirror_map_schema` | None. | Use the writing version, or configure a new destination. |
-| Mirror outbox `.jj/repo/git-mirror-outbox-v1.json` | schema 1 | Refused. `refuses_unknown_outbox_schema` | None. | Use the writing version. |
+| Mirror outbox `.jj/repo/git-mirror-outbox-v1.json` | schema 1 | Refused; `mirror sync` stops before the mirror changes. `refuses_unknown_outbox_schema`, `contract_refusal` `mirror_outbox` | None. | Use the writing version. |
 | Remote policy `.jj/repo/git-mirror-remote-policy-v1.json` | schema 1 | Refused. `refuses_unknown_remote_policy_schema` | None. | Use the writing version. |
 | Remote journal `.jj/repo/git-mirror-remote-journal-v1.json` | schema 1 | Refused. `refuses_unknown_remote_journal_schema` | None. | Use the writing version. |
 | Worker scratch `.jj/repo/git-mirror-worker-v1/owner.json` | schema 1 | Refused. `refuses_unknown_worker_scratch` | None. | Use the writing version; never adopt or delete unknown scratch. |
