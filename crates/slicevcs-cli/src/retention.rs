@@ -102,7 +102,8 @@ pub(crate) async fn inventory(
     let store = loader.store();
     let backend = store.backend_impl::<SliceBackend>()
         .ok_or_else(|| invalid("Not a native SliceVCS repository"))?;
-    let chunk_store = backend.chunks.as_ref();
+    let chunk_store = backend.chunks()
+        .ok_or_else(|| invalid("Not a native SliceVCS repository"))?;
     let op_store = loader.op_store();
     if op_store.name() != "simple_op_store" {
         return Err(invalid("unsupported operation store format"));

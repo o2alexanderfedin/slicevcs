@@ -24,9 +24,57 @@ fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError
     BackendError::Other(e.into())
 }
 
+// The backend reads and writes file content only through these three traits.
+pub(crate) trait Content: Send + Sync {
+    fn writer(&self) -> Box<dyn ContentWriter + '_>;
+    fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>>;
+    // None for content that is not in a chunk store.
+    fn chunk_store(&self) -> Option<&ChunkStore> { None }
+}
+pub(crate) trait ContentWriter: Send {
+    fn push(&mut self, data: &[u8]) -> io::Result<()>;
+    // The content is durable when its ID is returned.
+    fn finish(self: Box<Self>) -> io::Result<[u8; 33]>;
+}
+pub(crate) trait ContentReader: Send {
+    fn len(&self) -> u64;
+    fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>>;
+}
+
+struct SliceContent(Arc<ChunkStore>);
+impl Content for SliceContent {
+    fn writer(&self) -> Box<dyn ContentWriter + '_> {
+        Box::new(SliceWriter { stream: content::Stream::default(), chunks: &self.0 })
+    }
+    fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>> {
+        let reader = content::Reader::open(&self.0, &ObjectKey(key))?;
+        Ok(Box::new(SliceReader { chunks: self.0.clone(), reader }))
+    }
+    fn chunk_store(&self) -> Option<&ChunkStore> { Some(&self.0) }
+}
+struct SliceWriter<'a> { stream: content::Stream, chunks: &'a ChunkStore }
+impl ContentWriter for SliceWriter<'_> {
+    fn push(&mut self, data: &[u8]) -> io::Result<()> { self.stream.push(self.chunks, data) }
+    fn finish(self: Box<Self>) -> io::Result<[u8; 33]> {
+        let Self { stream, chunks } = *self;
+        let key = stream.finish(chunks)?;
+        // Do not let the Jujutsu tree reference a file until all chunks and
+        // manifest writes have been durably flushed.
+        chunks.sync().map_err(io::Error::other)?;
+        Ok(key.0)
+    }
+}
+struct SliceReader { chunks: Arc<ChunkStore>, reader: content::Reader }
+impl ContentReader for SliceReader {
+    fn len(&self) -> u64 { self.reader.len() }
+    fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
+        self.reader.read(&self.chunks, offset, count)
+    }
+}
+
 pub(crate) struct SliceBackend {
     meta: SimpleBackend,
-    pub(crate) chunks: Arc<ChunkStore>,
+    content: Arc<dyn Content>,
     path: PathBuf,
     packed: Option<crate::packed_trees::PackedTrees>,
     // Keep the lease after the chunk store, and share with detached read streams.
@@ -56,7 +104,7 @@ impl SliceBackend {
         if attached.is_some() {crate::store_format::publish_pooled(path,packed_mode)}
         else if packed_mode {crate::store_format::publish_packed(path)}
         else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed,
+        Ok(Self { meta, content: Arc::new(SliceContent(Arc::new(chunks))), path: path.to_owned(),packed,
             pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Before publishing a local overlay root, flush each newly referenced
@@ -85,7 +133,7 @@ impl SliceBackend {
         let packed=if mode.packed{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
         let chunk_path=attached.as_ref().map(|p|p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed,
+        Ok(Self { meta: SimpleBackend::load(path), content: Arc::new(SliceContent(Arc::new(chunks))), path: path.to_owned(),packed,
             pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Never registered as the generic JJ backend factory. Only explicitly
@@ -101,7 +149,7 @@ impl SliceBackend {
         let chunks=ChunkStore::read_only_dir(&open.chunks,Options{
             scratch:Some(scratch.path().to_owned()),..Options::default()
         }).map_err(BackendLoadError::new)?;
-        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+        Ok(Self{meta:SimpleBackend::load(path),content:Arc::new(SliceContent(Arc::new(chunks))),path:path.to_owned(),packed,
             pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch),_mirror_pin:None})
     }
     // Independent pack snapshot for a background projection prerequisite.
@@ -123,7 +171,7 @@ impl SliceBackend {
         let packed=if packed_mode{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
         let chunks=ChunkStore::read_only_dir(&pin.depot,Options{scratch:Some(pin.scratch.clone()),..Options::default()})
             .map_err(BackendLoadError::new)?;
-        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+        Ok(Self{meta:SimpleBackend::load(path),content:Arc::new(SliceContent(Arc::new(chunks))),path:path.to_owned(),packed,
             pool_guard:None,readonly:true,_reader_scratch:None,_mirror_pin:Some(pin)})
     }
     /// Standalone workspaces permit external CLI staging while mounted. A
@@ -132,6 +180,8 @@ impl SliceBackend {
     pub(crate) fn standalone_chunk_path(&self) -> Option<PathBuf> {
         (!self.readonly && self.pool_guard.is_none()).then(|| self.path.join("slice-chunks"))
     }
+    // Projection refresh and retention need the chunk store itself.
+    pub(crate) fn chunks(&self) -> Option<&ChunkStore> { self.content.chunk_store() }
     fn ensure_writable(&self)->BackendResult<()> {
         if self.readonly {Err(BackendError::Unsupported("immutable pooled view cannot write".into()))}else{Ok(())}
     }
@@ -140,8 +190,7 @@ impl SliceBackend {
 // Bounded synchronous reads adapted to futures for the local proof. Production
 // needs a bounded blocking executor and lease renewal; do not claim async scalability.
 struct StreamReader {
-    chunks: Arc<ChunkStore>,
-    reader: content::Reader,
+    reader: Box<dyn ContentReader>,
     offset: u64,
     _pool_guard: Option<Arc<crate::pool::PoolLease>>,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
@@ -151,7 +200,7 @@ impl io::Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let n = (out.len().min(1024 * 1024) as u64).min(self.reader.len().saturating_sub(self.offset)) as usize;
         if n == 0 { return Ok(0); }
-        let bytes = self.reader.read(&self.chunks, self.offset, n)?;
+        let bytes = self.reader.read_at(self.offset, n)?;
         if bytes.len() != n {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short SliceFS read"));
         }
@@ -176,24 +225,21 @@ impl Backend for SliceBackend {
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
-        let reader = content::Reader::open(&self.chunks, &ObjectKey(bytes))
+        let reader = self.content.reader(bytes)
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
-        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
+        Ok(Box::pin(AllowStdIo::new(StreamReader { reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
     }
     async fn write_file(&self, _path: &RepoPath, input: &mut (dyn AsyncRead + Send + Unpin)) -> BackendResult<FileId> {
         self.ensure_writable()?;
-        let mut stream = content::Stream::default();
+        let mut writer = self.content.writer();
         let mut buf = vec![0; 64 * 1024];
         loop {
             let n = input.read(&mut buf).await.map_err(other)?;
             if n == 0 { break; }
-            stream.push(&self.chunks, &buf[..n]).map_err(other)?;
+            writer.push(&buf[..n]).map_err(other)?;
         }
-        let key = stream.finish(&self.chunks).map_err(other)?;
-        // Do not let the Jujutsu tree reference a file until all chunks and
-        // manifest writes have been durably flushed.
-        self.chunks.sync().map_err(other)?;
-        Ok(FileId::from_bytes(&key.0))
+        let key = writer.finish().map_err(other)?;
+        Ok(FileId::from_bytes(&key))
     }
 
     async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> { self.meta.read_symlink(p,id).await }
@@ -205,7 +251,7 @@ impl Backend for SliceBackend {
         if let Some(packed)=&self.packed {
             // SimpleBackend initialization publishes the canonical empty tree.
             if id==self.meta.empty_tree_id(){return self.meta.read_tree(p,id).await;}
-            return packed.read(&self.chunks,id).map_err(other);
+            return packed.read(id).map_err(other);
         }
         if let Some(tree) = crate::gitlink_tree::read(&self.path, id).map_err(other)? { return Ok(tree); }
         self.meta.read_tree(p,id).await
@@ -214,7 +260,7 @@ impl Backend for SliceBackend {
         self.ensure_writable()?;
         if let Some(packed)=&self.packed {
             if t.is_empty(){return Ok(self.meta.empty_tree_id().clone());}
-            return packed.write(&self.chunks,t).map_err(other);
+            return packed.write(t).map_err(other);
         }
         if crate::gitlink_tree::contains_gitlink(t) { return crate::gitlink_tree::write(&self.path, t).map_err(other); }
         self.meta.write_tree(p,t).await

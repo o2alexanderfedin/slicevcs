@@ -443,7 +443,7 @@ impl Projection {
     }
     pub fn chunks(&self) -> io::Result<&chunk_store::ChunkStore> {
         self.store.backend_impl::<SliceBackend>()
-            .map(|b| b.chunks.as_ref())
+            .and_then(SliceBackend::chunks)
             .ok_or_else(|| unsupported("not the SliceFS content backend"))
     }
     pub fn reader(&self, id: &FileId) -> io::Result<content::Reader> {
