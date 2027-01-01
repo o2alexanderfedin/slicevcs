@@ -18,6 +18,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 - Status, tree diff with renames, and path history ([#4](https://github.com/o2alexanderfedin/slicevcs/issues/4))
 - Deterministic three-way merge with explicit conflicts ([#11](https://github.com/o2alexanderfedin/slicevcs/issues/11))
 - Rebase, cherry-pick, revert and recovery ([#10](https://github.com/o2alexanderfedin/slicevcs/issues/10))
+- Finish the Git mirror: speed measurements, replay safety, and correct behavior after merge and rebase ([#71](https://github.com/o2alexanderfedin/slicevcs/issues/71))
 - Complete license notices in release packages, enforced by the packaging script ([#65](https://github.com/o2alexanderfedin/slicevcs/issues/65))
 
 ## Requirements
@@ -44,6 +45,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 - [ ] Status, rename-aware diff and path history (#4)
 - [ ] Deterministic three-way merge with explicit conflicts (#11)
 - [ ] Rebase, cherry-pick, revert and recovery (#10)
+- [ ] Git mirror remaining acceptance, including rewritten and conflicted history (#71)
 - [ ] Every third-party crate in a release package has its license notice (#65)
 
 ### Out of Scope
@@ -76,6 +78,8 @@ Saved history is never silently lost or changed: any committed state can be foun
 |----------|-----------|---------|
 | v0.4.0 covers #6, #4, #11, #10 and #65 | Roadmap M3 chain; #8 and #9 wait on #5 and #14 | — Pending |
 | #87 and #91 added to v0.4.0 | Partly done issues are selected too; both have tested draft PRs to finish | — Pending |
+| #71 added to v0.4.0 | Close to done, and merge and rebase affect the mirror | — Pending |
+| PRs #90 and #92 are finished in another session | Avoids two sessions changing the same branches | — Pending |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution
