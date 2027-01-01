@@ -14,7 +14,7 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
-**Try it:** [v0.3.1 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.1) offers a qualified Linux x86-64 GNU binary, adding optional native-to-Git mirroring, standard Git ignore semantics and explicitly scoped remote transport to the earlier writable FUSE, local pools and lossless imported-history export. Use disposable test data only. It has the same features as v0.3.0 and adds missing third-party license texts. See the [v0.3.1](docs/releases/v0.3.1.md) and [v0.3.0](docs/releases/v0.3.0.md) release notes for exact evidence and limitations.
+**Try it:** [v0.3.2 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.2) adds independent native ignore rules and correct final-owner pool lease release to v0.3.1, preserving the Git mirror, writable FUSE, local pools and lossless imported-history export. The pre-alpha Linux x86-64 GNU package retains the corrected third-party license notices. Use disposable test data only. See the [v0.3.2](docs/releases/v0.3.2.md) and [v0.3.1](docs/releases/v0.3.1.md) release notes and linked qualification evidence for exact scope and limitations.
 
 **Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
@@ -46,7 +46,7 @@ workspace, not a guarantee that an independent rebuild is deterministic.
 
 ### Native snapshot selection
 
-On the development branch (not the v0.3.0 binary), new local-disk SliceVCS
+Starting with v0.3.2, new local-disk SliceVCS
 workspaces use optional root and nested **`.slicevcsignore`** files with
 Git-style pattern semantics. With no native rules, arbitrary files are
 eligible for automatic capture, including files ignored by `.gitignore`.
@@ -156,7 +156,7 @@ and [release notes](docs/releases/v0.3.0.md) for the acceptance boundaries.
 
 Development is initially on Linux x86-64 with Rust 1.100.0.
 The source bootstrap checks out pinned Jujutsu and SliceFS dependencies in
-sibling directories; on development revisions containing native-ignore support,
+sibling directories; starting with v0.3.2,
 it constructs a verified clean JJ commit from the exact upstream base and the
 checked-in patch, only in a newly fetched private checkout. It never overwrites
 mismatched or dirty existing checkouts.
@@ -164,7 +164,7 @@ mismatched or dirty existing checkouts.
 ```sh
 git clone https://github.com/o2alexanderfedin/slicevcs.git
 cd slicevcs
-git checkout v0.3.1  # or develop for ongoing work
+git checkout v0.3.2  # or develop for ongoing work
 ./scripts/bootstrap.sh --release
 ./scripts/bootstrap.sh --test
 ```

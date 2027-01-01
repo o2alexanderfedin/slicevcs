@@ -24,7 +24,7 @@ existing dependency checkouts.
 
 ## Native local-disk usage
 
-For a new workspace after the feature is qualified and released:
+For a new workspace using v0.3.2 or later:
 
 ```sh
 slicevcs init-slice
@@ -112,7 +112,7 @@ deletion/recreation, historical byte preservation, independent pooled
 roots, explicit CLI and pooled stage publication, legacy migration, and Git
 import preservation in both native tree formats. Set `REQUIRE_FUSE=1` on a
 genuine FUSE-capable environment to exercise ignored paths through actual
-writable callbacks and commit. The proposed native qualification workflow
+writable callbacks and commit. The native qualification workflow
 uses the same disposable Ubuntu hosted FUSE setup as the v0.3.1 release
 qualification: it builds one exact optimized binary, checks its source and
 dependency provenance and hash in each fixture job, and explicitly requires
@@ -121,7 +121,10 @@ mount, absent marker or `NOT_RUN` is a gate failure, never a pass. It also
 repeats the prior mounted product, pooled, mirror, transport and supervisor
 fixtures. The private nested Docker tmpfs default-vs-exec A/B is not a hosted
 claim; the hosted gate proves its actual selected executable scratch mount
-and procfs behavior. The native mounted result remains pending until the
-exact candidate runs successfully. `tests/bootstrap.sh` verifies isolated
+and procfs behavior. The merged #90 development qualification passed actual writable FUSE
+in both layouts and optimized mirror gates ([run 53177219527](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53177219527)).
+The final #104 packaging hotfix was subsequently backmerged. The
+v0.3.2 release workflow now requires the same native mounted and mirror
+fixtures on the exact packaged executable, plus the previous release gates. `tests/bootstrap.sh` verifies isolated
 deterministic patched-source preparation, identity-independent commit
 derivation and fail-closed pin/tree checks. The final-owner pool lease fix for [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91) restores the parallel full Rust test harness. The mirror workflow additionally repeats all tests 30 times at eight threads and 10 times serially; no test is skipped and the independent process/concurrency fixtures remain active. The integrated candidate must pass both hosted workflows, including this actual kernel-mounted gate. No public/release or production qualification is implied by a workflow definition alone.

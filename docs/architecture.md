@@ -67,6 +67,8 @@ Unknown/missing/incomplete store markers fail before chunk-store opens; no overw
 
 ### Native automatic capture and ignore policy
 
+The native local-disk policy and final-owner pool lease correction were qualified on develop in #90 and #92. The v0.3.2 release path requires genuine Linux FUSE in both tree layouts and all optimized mirror fixtures against the same binary that is packaged; the feature does not alter the explicit staged/mounted capture model or legacy migration boundary.
+
 New local native workspaces use a versioned local Jujutsu working-copy factory,
 `slice-local-ignore-v1`, not the legacy `local` factory. Its existing
 directory snapshot traversal uses the Git-compatible matcher with the
