@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${BIN:?exact slicevcs binary}" "${WORKROOT:?isolated scratch}" "${SUPERVISOR:?exact supervisor}"
 python3 - "$BIN" "$WORKROOT" "$SUPERVISOR" <<'PY'
-import json, os, pathlib, shutil, signal, subprocess, sys, tempfile, time
+import fcntl, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time
 binary,workroot,supervisor=sys.argv[1:]
 root=pathlib.Path(tempfile.mkdtemp(prefix="git-mirror-supervisor-",dir=workroot)).resolve()
 repo=root/"native";repo.mkdir();mirror=root/"mirror.git";receiver=root/"receiver.git"
@@ -22,7 +22,9 @@ os.execv(os.environ['REAL_GIT'],[os.environ['REAL_GIT'],*args])
 """);script.chmod(0o700)
 super_env=env.copy();super_env.update(PATH=str(shim)+os.pathsep+env["PATH"],REAL_GIT=realgit,STALL_ROOT=str(root))
 def call(*a,check=True):
-    return subprocess.run([binary,*map(str,a)],cwd=repo,env=env,capture_output=True,check=check,timeout=20)
+    q=subprocess.run([binary,*map(str,a)],cwd=repo,env=env,capture_output=True,timeout=20)
+    if check:assert q.returncode==0,(a,q.returncode,q.stdout,q.stderr)
+    return q
 def remote(*a):return call("mirror","remote",*a)
 def git(dest,*a,check=True):
     return subprocess.run([realgit,"--git-dir",str(dest),*map(str,a)],env=env,capture_output=True,check=check,timeout=15)
@@ -101,7 +103,19 @@ try:
     remote("enable")
     old=wait_for(lambda:delivered(3),"remote re-enable failed")
     # Root opt-out blocks both local and remote without changing native commit.
-    call("mirror","disable");publish(4);time.sleep(.5)
+    # Deterministic short policy-lock contention must not make an explicit
+    # disable fail merely because a supervised worker was using the lock.
+    with (repo/".jj/repo/git-mirror-policy-v1.lock").open("r+b") as lockfile:
+        def acquire():
+            try:fcntl.flock(lockfile,fcntl.LOCK_EX|fcntl.LOCK_NB);return True
+            except BlockingIOError:return False
+        wait_for(acquire,"could not obtain disposable policy lock",timeout=5)
+        release=threading.Timer(.3,lambda:fcntl.flock(lockfile,fcntl.LOCK_UN));release.start()
+        begin=time.monotonic()
+        try:assert json.loads(call("mirror","disable").stdout)["state"]=="disabled"
+        finally:release.join()
+        assert time.monotonic()-begin>=.2
+    publish(4);time.sleep(.5)
     assert local_version(3) and oid(receiver,"refs/heads/mirrored")==old
     call("mirror","enable")
     old=wait_for(lambda:delivered(4),"root re-enable failed")
