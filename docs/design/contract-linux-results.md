@@ -25,3 +25,5 @@ Script: `tests/contract_conflict_projection.sh`.
 
 Not run yet: a rebase from another workspace as the trigger, packed trees, and
 ways to leave the stale state.
+
+Run time on that commit: `Contract on Linux` 1 min 58 s, `Rust tests` 2 min 27 s.
