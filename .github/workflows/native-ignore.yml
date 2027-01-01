@@ -4,6 +4,7 @@ on:
     branches: [develop]
     paths:
       - 'crates/slicevcs-cli/src/main.rs'
+      - 'crates/slicevcs-cli/src/native_ignore_tests.rs'
       - 'patches/jj-native-ignore.patch'
       - 'scripts/bootstrap.sh'
       - 'tests/bootstrap.sh'

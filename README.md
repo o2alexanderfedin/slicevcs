@@ -122,7 +122,7 @@ End-to-end remote SliceVCS qualification remains pending.
 | Working copy | Native read-only projection, staged CLI edits and bounded opt-in regular-file writable Linux FUSE qualified locally |
 | Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
 | Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
-| Interoperability | Full-history Git import and imported-history-only export qualified locally; native export/transport planned; stock Git is not a drop-in client |
+| Interoperability | Full-history Git import and imported-history-only export qualified locally; separately developed native mirror and scoped Git transport; stock Git is not a drop-in native client |
 
 The native projection does not synthesize a Git object database. Jujutsu
 supplies VCS behavior through its existing Rust extension points rather than
@@ -143,7 +143,7 @@ native SliceVCS repository today.
 - **Qualified interoperability and onboarding:** export previously imported,
   unmodified Git history to a fresh bare Git repository, preserving object
   IDs and refs; reproducible pinned source bootstrap. Export of new native
-  commits, general Git transport and continuous mirroring are separate work.
+  commits, scoped Git transport and continuous mirroring are separate develop-only capabilities; see the mirror guide below.
 - **Later:** general writable POSIX conformance, concurrent writable pooled
   mounts, authenticated remote synchronization, production ACL enforcement,
   safe history-aware GC and representative scale/real-workload benchmarks.
@@ -198,7 +198,28 @@ mkdir "$WORK/mount"
 The default projected mount remains read-only. Bounded writable projections
 require an explicit opt-in; see [writable FUSE limitations](docs/design/writable-fuse-callbacks.md).
 The Git importer and imported-history-only export are included, but existing
-Git tools cannot read the native store directly. There is no production
+Git tools cannot read the native store directly.
+
+For development builds, the optional native-to-Git mirror uses standard Git
+ignore semantics by default. A new configured local mirror follows committed
+.gitignore rules, preserves already tracked paths (including original imported
+Git history), and can deliberately force-add arbitrary captured files:
+
+```sh
+slicevcs mirror configure /local/mirror.git --bookmark main
+slicevcs mirror worker --once
+# An independent full mirror includes all Git-representable committed paths:
+slicevcs mirror configure /local/full.git --bookmark main --mode full
+```
+
+See the [Git-ignore and force-add guide](docs/design/source-mirror-projection.md)
+for the explicit commit-bound `mirror add -f`, policy migration, restricted
+operational scope and limitations. Mirroring is enabled by default but no
+destination is inferred. Remote push needs separate explicit authorization.
+There is no application-defined content/extension/secret filter; Git tracking
+is a deliberate user choice. The rejected legacy source-only projection
+cannot silently widen an existing mirror. These are develop features, not
+part of the v0.2.0 tag. There is no production
 remote server, encryption or GC guarantee. Data retention and garbage
 collection are distinct from cache eviction; native destructive GC and
 operation-history pruning are deliberately refused until safe reachability

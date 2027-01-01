@@ -284,10 +284,11 @@ async fn attempt(repo_path:&Path,intent:&Intent,merge_options:jj_core::files::Me
     }
     let id=CommitId::try_from_hex(head).ok_or_else(||Problem::permanent("invalid selected commit"))?;
     let mut map=original.effective.clone();
-    let imported=if intent.projection.filter().is_none(){OriginalHistory::open(repo_path).map_err(Problem::classified)?}else{None};
+    let imported=OriginalHistory::open(repo_path).map_err(Problem::classified)?;
+    map.validate_forces(&p.forced).map_err(Problem::classified)?;
     let mut converter=Converter{store:&store,path:&stage,map:&mut map,
         original:imported,imported_trees:BTreeSet::new(),counts:Counts::default(),remaining:Some(limit),
-        scan_remaining:Some(limit),projection_id:intent.projection.fingerprint()};
+        scan_remaining:Some(limit),forced:&p.forced};
     let oid=converter.convert(&id).await.map_err(Problem::classified)?;
     let counts=std::mem::take(&mut converter.counts);drop(converter);drop(store);
     // Stage-only checks; destination is an alternate read source, never the
