@@ -156,4 +156,4 @@ Phase 6 runs first, because the published v0.3.0 package lacks three license tex
 | 3. Merge | 0/TBD | Not started | - |
 | 4. Rewrite and recovery | 0/TBD | Not started | - |
 | 5. Git mirror | 0/TBD | Not started | - |
-| 6. Licenses | 0/TBD | Not started | - |
+| 6. Licenses | PR #102 | In review | - |

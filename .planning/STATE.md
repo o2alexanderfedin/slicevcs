@@ -25,9 +25,9 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 6 of 6 (Licenses), runs first
-Plan: Not planned yet
-Status: Ready to plan
-Last activity: 2027-01-01 — Roadmap approved; starting with Phase 6
+Plan: Done directly, without a plan file; PR #102 waits for review
+Status: In review
+Last activity: 2027-01-01 — Phase 6 implemented in PR #102
 
 Progress: [░░░░░░░░░░] 0%
 
