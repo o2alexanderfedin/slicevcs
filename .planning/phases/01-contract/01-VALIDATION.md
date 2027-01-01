@@ -1,9 +1,9 @@
 ---
 phase: "1"
 slug: "contract"
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: verified
+nyquist_compliant: true
+wave_0_complete: true
 created: "2027-01-01"
 ---
 
@@ -40,8 +40,8 @@ created: "2027-01-01"
 
 ## Wave 0 Requirements
 
-- [ ] Hosted Rust test workflow and a draft PR
-- [ ] Hosted workflow for the Linux scripts
+- [x] Hosted Rust test workflow and a draft PR
+- [x] Hosted workflow for the Linux scripts
 
 ## Manual-Only Verifications
 
@@ -49,4 +49,12 @@ created: "2027-01-01"
 |----------|-------------|------------|
 | The rules in the record match the user's decisions | CONT-03, CONT-06 | Needs human judgment |
 
-**Approval:** pending
+## Result
+
+All five checks passed on `037bfe5`. Later commits change only documents.
+
+- [Rust tests](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579249): CONT-02, CONT-04, CONT-05
+- [Contract on Linux](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579399): CONT-01, CONT-05
+- CONT-03 and CONT-06: the code review compared the record with the code.
+
+**Approval:** automated checks passed; the manual verification above waits for the user
