@@ -168,7 +168,7 @@ No auto-fixed issues. No product code change.
 
 ## Issues Encountered
 
-None.
+- `state.update-progress` was skipped by the tool again (`phase scope is unscoped`), so STATE.md still shows 0% with 5 of 7 plans done.
 
 ## Not Verified
 

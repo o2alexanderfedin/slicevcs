@@ -5,16 +5,16 @@ milestone_name: Local merge and recovery
 current_phase: 01
 current_phase_name: Contract
 status: executing
-stopped_at: Completed 01-04-PLAN.md
-last_updated: "2027-01-01T17:10:54.667Z"
+stopped_at: Completed 01-05-PLAN.md
+last_updated: "2027-01-01T17:30:09.285Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 01 execution started
-state_head: 241a5cc369cd7b553d08e9e55ea63cd0fee69577
+state_head: 7ccb84a2a23cdd290963e86c76cb2a8e59cb3903
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 4
+  completed_plans: 5
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 01 (Contract) — EXECUTING
-Plan: 5 of 7
+Plan: 6 of 7
 Status: Ready to execute
 Last activity: 2027-01-01 — Phase 01 execution started
 
@@ -59,6 +59,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P02 | 8 min | 2 tasks | 1 files |
 | Phase 01 P03 | 22 min | 3 tasks | 8 files |
 | Phase 01 P04 | 27 min | 2 tasks | 4 files |
+| Phase 01 P05 | 12 min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -78,6 +79,7 @@ Recent decisions affecting current work:
 - [Phase 01]: Observed: every later operation stops overlay publication; staged bytes stay and can be staged again on a new overlay
 - [Phase 01]: Observed: after an interrupted rebase, update-stale moves a staged projection edit into a divergent commit; nothing is destroyed
 - [Phase 01]: SliceBackend reads and writes file content only through the private Content trait; finish syncs before it returns an ID
+- [Phase 01]: An extra field next to the mirror projection modes full and gitignore is ignored and not kept; a new field there needs a new mode name or schema
 
 ### Pending Todos
 
@@ -102,6 +104,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T17:10:54.565Z
-Stopped at: Completed 01-04-PLAN.md
+Last session: 2027-01-01T17:30:09.189Z
+Stopped at: Completed 01-05-PLAN.md
 Resume file: None

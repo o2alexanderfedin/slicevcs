@@ -33,14 +33,14 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
   3. A contributor can read one decision record with the rules for revision, workspace, conflict (including conflicted ancestors), publication and durability, what the file model cannot store, and the failure, migration and rollback rule for every store and workspace state format (CONT-03, CONT-06)
   4. A contributor can run the contract tests against a fake content store and against the pinned SliceFS on store formats 1, 4, 5 and 6, and they pass (CONT-04)
   5. A user who opens an unknown or incompatible store gets a clear refusal, and the store is unchanged (CONT-05)
-**Plans**: 4/7 plans executed, one per wave (they share one branch, and a new push cancels older hosted runs)
+**Plans**: 5/7 plans executed, one per wave (they share one branch, and a new push cancels older hosted runs)
 
 Plans:
 - [x] 01-01-PLAN.md — Hosted Rust tests and a first contract script on real FUSE, with a draft PR
 - [x] 01-02-PLAN.md — Conflict marker prototype: yes or no, on an experiment branch
 - [x] 01-03-PLAN.md — Four risky cases and five merge cases on Linux, with saved results
 - [x] 01-04-PLAN.md — Content interface, fake store and one shared contract suite
-- [ ] 01-05-PLAN.md — Unit tests for unknown versions in the readers of saved state
+- [x] 01-05-PLAN.md — Unit tests for unknown versions in the readers of saved state
 - [ ] 01-06-PLAN.md — Refusal of unknown stores and state through the command line, with proof that nothing changed
 - [ ] 01-07-PLAN.md — Decision record with the rule for every saved format
 
@@ -160,7 +160,7 @@ Phase 6 runs first, because the published v0.3.0 package lacks three license tex
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Contract | 4/7 | In Progress | - |
+| 1. Contract | 5/7 | In Progress | - |
 | 2. Status and diff | 0/TBD | Not started | - |
 | 3. Merge | 0/TBD | Not started | - |
 | 4. Rewrite and recovery | 0/TBD | Not started | - |
