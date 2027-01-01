@@ -86,6 +86,8 @@ Saved history is never silently lost or changed: any committed state can be foun
 | Local rewrites are allowed; publishing and mirroring are guarded | Matches Git | — Pending |
 | Projected workspaces open conflicted commits and show markers | Matches Git; must be proven practical in phase 1 | — Pending |
 | Features Jujutsu cannot store are tracked in #95 to #101 | Only the permissions warning from #95 is in v0.4.0 | — Pending |
+| Rename conflicts cover unchanged content only in v0.4.0 | Keeps merge work smaller; no content is lost; #100 tracks the rest | — Pending |
+| Phase 6 (licenses) runs first | The published v0.3.0 package lacks three license texts | — Pending |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution

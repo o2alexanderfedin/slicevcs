@@ -29,8 +29,8 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 ### Merge (#11)
 
 - [ ] **MERG-01**: A user who merges two different edits of a binary file (a NUL byte on any side) gets a conflict, also through rebase and revert
-- [ ] **MERG-02**: A user gets a conflict when one side renames a file and the other deletes it
-- [ ] **MERG-03**: A user gets a conflict when both sides rename the same file to different names
+- [ ] **MERG-02**: A user gets a conflict when one side renames a file without changing its content and the other deletes it
+- [ ] **MERG-03**: A user gets a conflict when both sides rename the same file, without changing its content, to different names
 - [ ] **MERG-04**: A user gets the documented result for every other case: separate edits, overlapping text, edit/delete, rename/edit, file/folder/symlink type change, executable bit, and two merge bases
 - [ ] **MERG-05**: A user gets the same merged tree for the same inputs, whatever their personal merge settings are
 - [ ] **MERG-06**: A user in a projected workspace can open a conflicted commit: text files show conflict markers and binary files show the user's own version
@@ -77,7 +77,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 - **DIFF-F2**: Rename detection when content also changed (#4)
 - **DIFF-F3**: Paginated output (#4)
 - **MERG-F1**: An edit follows a rename during merge, as in Git; today this is a reported conflict (#100)
-- **MERG-F2**: Folder renames (#100)
+- **MERG-F2**: Folder renames, and rename conflicts when the renamed file was also edited (#100)
 - **MERG-F3**: Custom binary merge drivers (#11)
 - **META-F1**: Save and restore full file permissions, ownership and timestamps (#95); only the PERM-01 warning is in v0.4.0
 - **META-F2**: Hard links (#96)
@@ -102,11 +102,55 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 ## Traceability
 
-Filled in when the roadmap is created.
-
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| CONT-01 | Phase 1 | Pending |
+| CONT-02 | Phase 1 | Pending |
+| CONT-03 | Phase 1 | Pending |
+| CONT-04 | Phase 1 | Pending |
+| CONT-05 | Phase 1 | Pending |
+| CONT-06 | Phase 1 | Pending |
+| DIFF-01 | Phase 2 | Pending |
+| DIFF-02 | Phase 2 | Pending |
+| DIFF-03 | Phase 2 | Pending |
+| DIFF-04 | Phase 2 | Pending |
+| DIFF-05 | Phase 2 | Pending |
+| DIFF-06 | Phase 2 | Pending |
+| MERG-01 | Phase 3 | Pending |
+| MERG-02 | Phase 3 | Pending |
+| MERG-03 | Phase 3 | Pending |
+| MERG-04 | Phase 3 | Pending |
+| MERG-05 | Phase 3 | Pending |
+| MERG-06 | Phase 3 | Pending |
+| MERG-07 | Phase 3 | Pending |
+| MERG-08 | Phase 3 | Pending |
+| RCVR-01 | Phase 4 | Pending |
+| RCVR-02 | Phase 4 | Pending |
+| RCVR-03 | Phase 4 | Pending |
+| RCVR-04 | Phase 4 | Pending |
+| RCVR-05 | Phase 4 | Pending |
+| RCVR-06 | Phase 4 | Pending |
+| RCVR-07 | Phase 4 | Pending |
+| RCVR-08 | Phase 4 | Pending |
+| RCVR-09 | Phase 4 | Pending |
+| MIRR-01 | Phase 5 | Pending |
+| MIRR-02 | Phase 5 | Pending |
+| MIRR-03 | Phase 5 | Pending |
+| MIRR-04 | Phase 5 | Pending |
+| MIRR-05 | Phase 5 | Pending |
+| PERM-01 | Phase 2 | Pending |
+| IGNR-01 | Phase 3 | Pending |
+| PACK-01 | Phase 6 | Pending |
+| PACK-02 | Phase 6 | Pending |
+| PACK-03 | Phase 6 | Pending |
+
+**Coverage:**
+- v1 requirements: 39 total
+- Mapped to phases: 39
+- Unmapped: 0
+
+IGNR-01 is an entry gate of Phase 3. PR #90 delivers it in another session; this roadmap plans no work for it.
 
 ---
 *Requirements defined: 2027-01-01*
-*Last updated: 2027-01-01 after user approval*
+*Last updated: 2027-01-01 after roadmap creation*

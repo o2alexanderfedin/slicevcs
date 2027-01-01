@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.4.0
 milestone_name: Local merge and recovery
 status: planning
-last_updated: "2027-01-01T12:39:45.439Z"
+last_updated: "2027-01-01T13:31:12.000Z"
 last_activity: 2027-01-01
 progress:
-  total_phases: 0
+  total_phases: 6
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -20,11 +20,69 @@ progress:
 See: .planning/PROJECT.md (updated 2027-01-01)
 
 **Core value:** Saved history is never silently lost or changed.
-**Current focus:** Defining requirements for v0.4.0
+**Current focus:** Phase 6: Licenses (runs first)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
-Status: Defining requirements
-Last activity: 2027-01-01 — Milestone v0.4.0 started
+Phase: 6 of 6 (Licenses), runs first
+Plan: Not planned yet
+Status: Ready to plan
+Last activity: 2027-01-01 — Roadmap approved; starting with Phase 6
+
+Progress: [░░░░░░░░░░] 0%
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 0
+- Average duration: -
+- Total execution time: 0 hours
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| - | - | - | - |
+
+**Recent Trend:**
+- No plans completed yet
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table.
+Recent decisions affecting current work:
+
+- [Phase 3]: Patch the pinned Jujutsu so a NUL byte on any side gives a conflict
+- [Phase 3]: Rename/delete and rename/rename are real conflicts
+- [Phase 3]: Projected workspaces show conflict markers; Phase 1 must show this is practical
+- [Phase 4]: Local rewrites are allowed with a warning; publishing and mirroring are guarded
+- [Roadmap]: IGNR-01 is an entry gate of Phase 3, with no plans here (PR #90, another session)
+
+### Pending Todos
+
+None yet.
+
+### Blockers/Concerns
+
+- [Phase 1] Real FUSE runs need the approved isolated Linux runner.
+- [Phase 1] Decision point: if conflict markers in projected workspaces are impractical, return to the user before MERG-06 or MERG-07 changes.
+- [Phase 3] Entry gate: PR #90 (open draft on 2027-01-01) must be merged into `develop`. Without it Phases 3, 4 and 5 cannot start. Phases 1, 2 and 6 are not affected.
+- [Phase 3] To confirm with the user: rename detection covers exact content only, so a rename with an edit against a delete gives no conflict. MERG-02 and MERG-03 do not state this limit.
+- [Phase 3] How rename detection reaches the Jujutsu merge path needs research.
+- [Phase 5] #71 open items are not researched. The replay test after garbage collection waits on #3.
+
+## Deferred Items
+
+Items acknowledged and deferred at milestone close, most recent first:
+
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| *(none)* | | | | |
+
+## Session Continuity
+
+Last session: 2027-01-01 13:31 UTC
+Stopped at: ROADMAP.md, STATE.md and requirement traceability written; not committed
+Resume file: None
