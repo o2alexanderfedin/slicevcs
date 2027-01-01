@@ -466,7 +466,7 @@ All rows are `[VERIFIED: path and line in the row, read this session]` except ce
 | Commits, trees, symlinks, conflicts, op store, op heads, index | upstream | pinned Jujutsu | No SliceVCS version |
 | `<overlay>/overlay.json` | `version!=1` refused (`sv/pooled_overlay.rs:26`) | overlay init / `read_marker` | `invalid or relocated overlay`; unknown fields refused |
 | `<overlay>/records/**/entry` | 2-byte header, no version | `pooled_overlay` | `invalid overlay record header` |
-| Mirror projection identity: `projection`, `projection_id` in policy, map, outbox | tag `mode`: `full`, `gitignore`, `source`; fingerprint over `SliceVCS Git projection\0` plus `full-v1\0`, `gitignore-v1\0` or `source-v1\0` (`sv/native_git/projection_policy.rs:8-45`) | `Projection` | Unknown `mode` or field fails to parse; ID mismatch refused by the map; `source` is retired and inert |
+| Mirror projection identity: `projection`, `projection_id` in policy, map, outbox | tag `mode`: `full`, `gitignore`, `source`; fingerprint over `SliceVCS Git projection\0` plus `full-v1\0`, `gitignore-v1\0` or `source-v1\0` (`sv/native_git/projection_policy.rs:8-45`) | `Projection` | Unknown `mode` fails to parse; an unknown field next to `full` or `gitignore` is ignored (Plan 05 tests it); ID mismatch refused by the map; `source` is retired and inert |
 | Publication receipt (operation attribute) | name `"slicevcs.ref-publication.v1"` (`sv/ref_publication.rs:14`) | publish / replay check | A different name is simply not read; unknown fields accepted (`:16-23`) |
 | `git-mirror-policy-v1.json` | `self.schema != 1` (`sv/native_git.rs:84`) | `Policy` | `invalid mirror policy`; unknown fields refused |
 | `<destination>/SLICEVCS_MIRROR_MAP_V1.json` | `self.schema!=1` (`sv/native_git.rs:267`) | `Map` | `mirror belongs to another native root/bookmark, projection or format` |
@@ -622,11 +622,11 @@ Verification runs only on hosted machines. Each round is push, wait, read the lo
 | A7 | No store-level chunk format version in SliceFS | Format table row is wrong |
 | A8 | Hosted runner package and toolchain setup as listed | Workflow needs one fix round |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Marker style for projected workspaces.** The bytes depend on the style. "Match Git" suggests Git style; on-disk workspaces follow the user's setting. Ask at the marker result checkpoint.
-2. **Where to save run results.** Recommend `docs/design/contract-linux-results.md`, linked from the record, with the run URL and commit SHA.
-3. **Should the contract scripts assert results after the first run?** Recommend: observe first; then pin the stable outcomes, so later phases change them on purpose.
+1. **Marker style for projected workspaces.** The bytes depend on the style. "Match Git" suggests Git style; on-disk workspaces follow the user's setting. **RESOLVED: deferred to the Phase 3 discussion.** Plan 02 records the question in the results file and does not choose a style.
+2. **Where to save run results.** Recommend `docs/design/contract-linux-results.md`, linked from the record, with the run URL and commit SHA. **RESOLVED: as recommended.**
+3. **Should the contract scripts assert results after the first run?** Recommend: observe first; then pin the stable outcomes, so later phases change them on purpose. **RESOLVED: as recommended.**
 
 ## Sources
 
