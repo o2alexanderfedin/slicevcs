@@ -169,7 +169,8 @@ loss.
 
 ## Saved formats
 
-General rule: there is no automatic upgrade. An unknown version is refused and
+General rule: there is no automatic upgrade. One explicit migration exists
+today, `native-ignore-enable` for an on-disk workspace. An unknown version is refused and
 left unchanged. A new version needs a written failure, migration and rollback
 rule first. Known exceptions today: an unknown publication receipt name, an
 extra field in two mirror projection modes are ignored, and a plain tree file
@@ -191,14 +192,15 @@ Other names are Rust tests
 | --- | --- | --- | --- | --- |
 | Store marker `store/slicevcs-format` | Versions 1, 4, 5, 6, matched on the whole file | Refused. `contract_refusal` `marker_*`, formats 1, 4, 5, 6 | None. | Use the writing version; never edit the marker. |
 | Backend name `store/type` | `slicevcs-content-v1` | Refused by Jujutsu. `contract_refusal` `store_type` | None. | Use the writing version. |
-| Working copy name `.jj/working_copy/type` | `slice-projected-readonly-v1`, `slice-projected-writable-v1` | Refused by Jujutsu. `contract_refusal` `workspace_type` | None. | Use the writing version. |
+| Working copy name `.jj/working_copy/type`, on-disk workspace | `slice-local-ignore-v1` (default), `local` (older, or `init-slice --legacy-git-ignore`) | An unknown name is refused by Jujutsu. `contract_refusal` `workspace_type` shows this for a projected workspace; not run for an on-disk one | Explicit only: `native-ignore-enable` changes `local` to `slice-local-ignore-v1`. It takes no snapshot and changes no history, but later snapshots can add files that only `.gitignore` excluded ([design](native-ignore.md), [`NATIVE_IGNORE_EXPLICIT_MIGRATION_PASS`](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579218)). | No way back to `local`. Use the writing version; older versions do not support the new name. |
+| Working copy name `.jj/working_copy/type`, projected workspace | `slice-projected-readonly-v1`, `slice-projected-writable-v1` | Refused by Jujutsu. `contract_refusal` `workspace_type` | None. | Use the writing version. |
 | Projection state `.jj/working_copy/projection.json` | 1 (read-only), 2 (writable) | Refused: version, extra field, wrong mode. `contract_refusal` `projection_*`; `refuses_unknown_state_version_and_fields`. Size limit: not verified | None. | Use the writing version. |
 | Pool link `store/slicevcs-pool-link` and member `<pool>/members/<repo ID>` | 1 | Refused. `contract_refusal` `pool_link`, `pool_member`; `refuses_unknown_member_link_version`, `refuses_unknown_member_entry` | None. | Use the writing version; never edit the files. |
 | Pool marker `<pool>/slicevcs-pool` | 1, domain `trusted-local` | Refused. `contract_refusal` `pool_marker`; `refuses_unknown_pool_marker_version` | None. | Use the writing version; never edit the marker. |
 | Chunk store `slice-chunks/`, manifests `SFM1` | `SFM1`, named by the store marker | SliceFS code gives "damaged data: manifest node"; not verified | None. | Use the writing version. |
 | Packed tree arena `store/packed-tree-index`, `packed-tree-data` | Headers `SVCS-TREE-ARENA-INDEX-V2`, `SVCS-TREE-ARENA-DATA-V2` | Refused. `contract_refusal` `tree_*_magic`; `refuses_unknown_arena_magic` | None. | Use the writing version. |
 | Extended trees, after a `0xff` byte: `SLICE-GITLINK-TREE-V1` in `store/trees/` (formats 1, 5), `SLICE-PACKED-BINARY-TREE-V1` in `packed-tree-data` (formats 4, 6) | V1 | Unknown Gitlink tree name refused: `refuses_unknown_extended_tree_magic`. Unknown packed record name: not verified. A `store/trees/` file whose first byte is not `0xff` goes to Jujutsu's reader, which does not compare the content hash (read in the code, not tested) | None. | Use the writing version. |
-| Commits, trees, symlinks, conflicts, operation store, operation heads, index | Those of the pinned Jujutsu; no SliceVCS version | not verified | None. | Use the writing version. |
+| Commits, trees, symlinks, conflicts, operation store, operation heads, index, and the `checkout` and `tree_state` files of an on-disk workspace | Those of the pinned Jujutsu; no SliceVCS version | not verified | None. | Use the writing version. |
 | Overlay marker `<overlay>/overlay.json` | 1 | Refused; staged bytes stay. `contract_refusal` `overlay_version` | None. | Use the writing version. |
 | Overlay entry `<overlay>/records/**/entry` | 2-byte header, no version | Refused. `contract_refusal` `overlay_record` | None. | Use the writing version. |
 | Mirror projection identity: `projection`, `projection_id` in mirror policy, map and outbox | Modes `full`, `gitignore`, `source` (retired) | Unknown mode refused: `refuses_unknown_mirror_projection_mode`. An extra field next to `full` or `gitignore` is ignored and dropped at the next write: `extra_projection_field_is_ignored_today` | None; a new field there needs a new mode name or `schema` number. | Use the writing version. |
