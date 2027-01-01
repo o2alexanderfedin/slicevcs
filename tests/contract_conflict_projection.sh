@@ -138,6 +138,8 @@ recover() {
     local key="$1.$2.$3"
     setup "$key" "$1" "$2"
     trigger_command "$2"
+    observe "$key: head after the trigger" "$BIN" log --ignore-working-copy -r 'writer@' --no-graph -T 'if(conflict, "conflict", "clean")'
+    [[ $observed_out == conflict ]]
     case $3 in
         update_stale)
             run "$key.command" "$BIN" workspace update-stale

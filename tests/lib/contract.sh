@@ -6,7 +6,9 @@ export JJ_USER=SliceVCS-Test JJ_EMAIL=slicevcs-test@example.invalid
 export JJ_OP_USERNAME=user JJ_OP_HOSTNAME=host JJ_EDITOR=true
 mkdir -p "$WORKROOT/config" "$WORKROOT/logs"
 WORKROOT=$(realpath "$WORKROOT")
-export JJ_CONFIG_DIR="$WORKROOT/config"
+# No user settings: the results must not depend on them.
+export XDG_CONFIG_HOME="$WORKROOT/config"
+unset JJ_CONFIG
 contract_name=${0##*/contract_}
 contract_name=${contract_name%.sh}
 

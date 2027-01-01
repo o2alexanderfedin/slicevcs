@@ -1,18 +1,22 @@
 name: Rust tests
-# Runs the locked Rust tests of the exact head commit of a pull request.
+# Runs the locked Rust tests of the exact head commit of a pull request, and of develop.
 on:
   pull_request:
-    paths:
+    paths: &paths
       - 'crates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'scripts/bootstrap.sh'
       - '.github/workflows/rust-tests.yml'
+  # A pull request is tested at its own head, so test develop after a merge.
+  push:
+    branches: [develop]
+    paths: *paths
 permissions:
   contents: read
 concurrency:
-  group: rust-tests-${{ github.event.pull_request.number }}
+  group: rust-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   test:
@@ -25,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: slicevcs
           persist-credentials: false
       - name: Native build dependencies
