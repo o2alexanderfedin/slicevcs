@@ -39,6 +39,17 @@ if "RELEASE_PACKAGE_RUNTIME_PASS" not in gate_text:
 if tuple(map(int, a.version.split("-")[0].split("."))) >= (0, 3, 0):
     if "RELEASE_MIRROR_CLI_PASS" not in gate_text.splitlines():
         raise SystemExit("release-binary mirror CLI qualification missing")
+if tuple(map(int, a.version.split("-")[0].split("."))) >= (0, 3, 2):
+    lines = gate_text.splitlines()
+    if lines.count("NATIVE_IGNORE_HOSTED_MOUNTED_BOTH_MODES_PASS") != 1:
+        raise SystemExit("native mounted both-layout qualification missing")
+    for packed in (0, 1):
+        if lines.count(f"NATIVE_IGNORE_WRITABLE_FUSE_PASS packed={packed}") != 1:
+            raise SystemExit(f"native writable FUSE qualification missing for layout {packed}")
+    if lines.count("NATIVE_IGNORE_HOSTED_OPTIMIZED_MIRROR_PASS") != 2:
+        raise SystemExit("optimized mirror qualification missing for one or both layouts")
+    if any(line.startswith("NATIVE_IGNORE_WRITABLE_FUSE_NOT_RUN ") for line in lines):
+        raise SystemExit("native writable fixture was not run")
 if not pathlib.Path("Cargo.lock").is_file():
     raise SystemExit("locked dependencies required")
 def digest(path):

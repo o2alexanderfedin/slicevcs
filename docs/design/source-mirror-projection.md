@@ -46,11 +46,13 @@ slicevcs mirror configure /local/separate-full.git --bookmark main --mode full
 
 ## Explicit force-add and replay
 
-Native file capture and projection tracking are separate operations. While
-upstream Jujutsu uses .gitignore when automatically snapshotting worktrees,
-native `file track --include-ignored` can deliberately capture an ignored file;
-native .slicevcsignore is separately tracked in
-[#87](https://github.com/o2alexanderfedin/slicevcs/issues/87).
+Native file capture and projection tracking are separate operations. New native
+local working copies use committed or uncommitted `.slicevcsignore` for native
+automatic capture, not `.gitignore`. Existing legacy workspaces retain their
+previous `.gitignore` policy until the explicit `native-ignore-enable` migration.
+Native `file track --include-ignored` deliberately captures an ignored file.
+Explicit staged/projected revisions capture exactly what was supplied. See
+[native ignore design](native-ignore.md) and [#87](https://github.com/o2alexanderfedin/slicevcs/issues/87).
 
 Git-style force-add for an already captured native file is recorded explicitly
 against its full **unprojected** immutable commit ID and exact repo-relative
@@ -82,7 +84,8 @@ policy must be explicitly reauthorized for the new root, and force-add intents
 are never implicitly adopted there. A Git-ignore mirror read from a different
 root or policy is not a native backup. A separate mirror-only `rm --cached`
 operation (keep native data while removing tracking in future Git commits)
-is a follow-up; changing .gitignore alone does not untrack a Git path.
+is tracked in [#89](https://github.com/o2alexanderfedin/slicevcs/issues/89);
+changing .gitignore alone does not untrack a Git path.
 
 ## Identity, migration and performance
 
@@ -100,10 +103,12 @@ destination map records exact applied commit/path decisions and refuses a
 mismatch against already mapped history. Tree cache identity binds native tree
 ID to the actual selected relative paths (including parent tracking), so the
 same native subtree in a different ignore context cannot leak a wrong cached
-tree. Blob/symlink caches remain content addressed; ignored payload bytes
-are never loaded unless selected elsewhere as an explicitly tracked identical
-blob. Git rules are evaluated by scratch directory skeleton + committed ignore
-files; no full file checkout. Mapped commits prune old ancestry, but each new
+tree. Blob/symlink caches remain content addressed; ignored data payload bytes
+are never loaded merely because a matching ignored path exists. Committed regular
+`.gitignore` rule files needed to evaluate Git rules are read even when ignored;
+identical content explicitly selected elsewhere is read for that selected path.
+Git rules are evaluated by scratch directory skeleton + committed ignore files;
+no full file checkout. Mapped commits prune old ancestry, but each new
 commit currently scans metadata and Git parent path inventories: no constant
 time, large-monorepo or throughput claim.
 

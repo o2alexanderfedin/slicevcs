@@ -30,7 +30,7 @@ pub(crate) struct SliceBackend {
     path: PathBuf,
     packed: Option<crate::packed_trees::PackedTrees>,
     // Keep the lease after the chunk store, and share with detached read streams.
-    pool_guard: Option<Arc<std::fs::File>>,
+    pool_guard: Option<Arc<crate::pool::PoolLease>>,
     readonly: bool,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
     _mirror_pin: Option<Arc<crate::pack_pin::PackPin>>,
@@ -143,7 +143,7 @@ struct StreamReader {
     chunks: Arc<ChunkStore>,
     reader: content::Reader,
     offset: u64,
-    _pool_guard: Option<Arc<std::fs::File>>,
+    _pool_guard: Option<Arc<crate::pool::PoolLease>>,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
     _mirror_pin: Option<Arc<crate::pack_pin::PackPin>>,
 }
