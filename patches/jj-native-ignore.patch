@@ -1,5 +1,90 @@
+diff --git a/cli/src/cli_util.rs b/cli/src/cli_util.rs
+index 7bb6fc4..f3caa48 100644
+--- a/cli/src/cli_util.rs
++++ b/cli/src/cli_util.rs
+@@ -786,12 +786,14 @@ impl CommandHelper {
+                     .await?;
+                 let merged_stats = {
+                     let SnapshotStats {
++                        native_ignore,
+                         mut untracked_paths,
+                         mut invalid_utf8_paths,
+                     } = stale_stats;
+                     untracked_paths.extend(fresh_stats.untracked_paths);
+                     invalid_utf8_paths.extend(fresh_stats.invalid_utf8_paths);
+                     SnapshotStats {
++                        native_ignore: native_ignore || fresh_stats.native_ignore,
+                         untracked_paths,
+                         invalid_utf8_paths,
+                     }
+@@ -3699,7 +3701,7 @@ pub fn print_snapshot_stats(
+             UntrackedReason::FileNotAutoTracked => None,
+         });
+     if let Some(size) = large_files_sizes.max() {
+-        print_large_file_hint(ui, *size, None)?;
++        print_large_file_hint(ui, *size, None, stats.native_ignore)?;
+     }
+     Ok(())
+ }
+@@ -3714,14 +3716,20 @@ pub fn print_large_file_hint(
+     ui: &Ui,
+     max_size: u64,
+     large_files: Option<&[String]>,
++    native_ignore: bool,
+ ) -> io::Result<()> {
++    let (ignore_file, program) = if native_ignore {
++        (".slicevcsignore", "slicevcs")
++    } else {
++        (".gitignore", "jj")
++    };
+     let (command, extra) = large_files
+         .map(|files| {
+             let files_list = files.iter().map(|s| shell_quote(s)).join(" ");
+             let command = format!("file track {files_list}");
+             let extra = format!(
+                 r"
+-  * Run `jj file track --include-ignored {files_list}`
++  * Run `{program} file track --include-ignored {files_list}`
+     This will track the file(s) regardless of size."
+             );
+             (command, extra)
+@@ -3732,10 +3740,10 @@ pub fn print_large_file_hint(
+         ui.hint_default(),
+         r"
+         This is to prevent large files from being added by accident. To fix this:
+-          * Add the file(s) to `.gitignore`
+-          * Run `jj config set --repo snapshot.max-new-file-size {max_size}`
++          * Add the file(s) to `{ignore_file}`
++          * Run `{program} config set --repo snapshot.max-new-file-size {max_size}`
+             This will increase the maximum file size allowed for new files, in this repository only.
+-          * Run `jj --config snapshot.max-new-file-size={max_size} {command}`
++          * Run `{program} --config snapshot.max-new-file-size={max_size} {command}`
+             This will increase the maximum file size allowed for new files, for this command only.{extra}
+         "
+     )?;
+diff --git a/cli/src/commands/file/track.rs b/cli/src/commands/file/track.rs
+index 9d0e452..deea342 100644
+--- a/cli/src/commands/file/track.rs
++++ b/cli/src/commands/file/track.rs
+@@ -91,6 +91,7 @@ pub fn print_track_snapshot_stats(
+     track_stats: SnapshotStats,
+     path_converter: &RepoPathUiConverter,
+ ) -> io::Result<()> {
++    let native_ignore = track_stats.native_ignore || auto_stats.native_ignore;
+     let mut untracked_paths = track_stats.untracked_paths;
+     for (path, reason) in &mut untracked_paths {
+         if !matches!(reason, UntrackedReason::FileNotAutoTracked) {
+@@ -115,7 +116,7 @@ pub fn print_track_snapshot_stats(
+             .iter()
+             .map(|path| path_converter.format_file_path(path))
+             .collect();
+-        print_large_file_hint(ui, *size, Some(&large_files_list))?;
++        print_large_file_hint(ui, *size, Some(&large_files_list), native_ignore)?;
+     }
+     Ok(())
+ }
 diff --git a/local-working-copy/src/local_working_copy.rs b/local-working-copy/src/local_working_copy.rs
-index d7bb565..4ab304b 100644
+index d7bb565..65bfd45 100644
 --- a/local-working-copy/src/local_working_copy.rs
 +++ b/local-working-copy/src/local_working_copy.rs
 @@ -52,6 +52,7 @@ use futures::io::AllowStdIo;
@@ -37,6 +122,15 @@ index d7bb565..4ab304b 100644
              .await?;
          let fsmonitor_matcher = match fsmonitor_matcher.as_ref() {
              None => &EverythingMatcher,
+@@ -1386,7 +1398,7 @@ impl TreeState {
+                 is_dirty |= self.watchman_clock != watchman_clock;
+                 self.watchman_clock = watchman_clock;
+             }
+-            return Ok((is_dirty, SnapshotStats::default()));
++            return Ok((is_dirty, SnapshotStats { native_ignore: ignore_file_name == ".slicevcsignore", ..SnapshotStats::default() }));
+         }
+ 
+         let (tree_entries_tx, tree_entries_rx) = channel();
 @@ -1398,6 +1410,7 @@ impl TreeState {
          trace_span!("traverse filesystem").in_scope(|| -> Result<(), SnapshotError> {
              let snapshotter = FileSnapshotter {
@@ -45,7 +139,15 @@ index d7bb565..4ab304b 100644
                  current_tree: &self.tree,
                  matcher: &matcher,
                  sparse_matcher: sparse_matcher.as_ref(),
-@@ -1496,6 +1509,7 @@ impl TreeState {
+@@ -1429,6 +1442,7 @@ impl TreeState {
+         })?;
+ 
+         let stats = SnapshotStats {
++            native_ignore: ignore_file_name == ".slicevcsignore",
+             untracked_paths: untracked_paths_rx.into_iter().collect(),
+             invalid_utf8_paths: invalid_utf8_paths_rx.into_iter().collect(),
+         };
+@@ -1496,6 +1510,7 @@ impl TreeState {
      async fn make_fsmonitor_matcher(
          &self,
          fsmonitor_settings: &FsmonitorSettings,
@@ -53,7 +155,7 @@ index d7bb565..4ab304b 100644
      ) -> Result<FsmonitorMatcher, SnapshotError> {
          let (watchman_clock, changed_files) = match fsmonitor_settings {
              FsmonitorSettings::None => (None, None),
-@@ -1540,7 +1554,7 @@ impl TreeState {
+@@ -1540,7 +1555,7 @@ impl TreeState {
                              .iter()
                              .filter_map(|repo_path| {
                                  let (parent, basename) = repo_path.split()?;
@@ -62,7 +164,7 @@ index d7bb565..4ab304b 100644
                                      .then(|| parent.to_owned())
                              })
                              .collect_vec();
-@@ -1589,6 +1603,7 @@ struct PresentDirEntries {
+@@ -1589,6 +1604,7 @@ struct PresentDirEntries {
  /// Helper to scan local-disk directories and files in parallel.
  struct FileSnapshotter<'a> {
      tree_state: &'a TreeState,
@@ -70,7 +172,7 @@ index d7bb565..4ab304b 100644
      current_tree: &'a MergedTree,
      matcher: &'a dyn Matcher,
      sparse_matcher: &'a dyn Matcher,
-@@ -1642,7 +1657,8 @@ impl FileSnapshotter<'_> {
+@@ -1642,7 +1658,8 @@ impl FileSnapshotter<'_> {
              file_states,
          } = directory_to_visit;
  
@@ -80,7 +182,7 @@ index d7bb565..4ab304b 100644
          if let Some(git_ignore_contents) = self
              .read_gitignore(&disk_dir, &dir, git_ignore_file_name)
              .block_on()?
-@@ -2800,12 +2816,18 @@ pub struct LocalWorkingCopy {
+@@ -2800,12 +2817,18 @@ pub struct LocalWorkingCopy {
      checkout_state: CheckoutState,
      tree_state: OnceCell<TreeState>,
      tree_state_settings: TreeStateSettings,
@@ -100,7 +202,7 @@ index d7bb565..4ab304b 100644
      }
  
      fn workspace_name(&self) -> &WorkspaceName {
-@@ -2831,6 +2853,9 @@ impl WorkingCopy for LocalWorkingCopy {
+@@ -2831,6 +2854,9 @@ impl WorkingCopy for LocalWorkingCopy {
              err: err.into(),
          })?;
  
@@ -110,7 +212,7 @@ index d7bb565..4ab304b 100644
          let wc = Self {
              store: self.store.clone(),
              working_copy_path: self.working_copy_path.clone(),
-@@ -2842,6 +2867,8 @@ impl WorkingCopy for LocalWorkingCopy {
+@@ -2842,6 +2868,8 @@ impl WorkingCopy for LocalWorkingCopy {
              // hasn't changed.
              tree_state: OnceCell::new(),
              tree_state_settings: self.tree_state_settings.clone(),
@@ -119,7 +221,7 @@ index d7bb565..4ab304b 100644
          };
          let old_operation_id = wc.operation_id().clone();
          let old_tree = wc.tree()?.clone();
-@@ -2860,6 +2887,85 @@ impl LocalWorkingCopy {
+@@ -2860,6 +2888,85 @@ impl LocalWorkingCopy {
      /// Name of this working copy implementation.
      pub const NAME: &str = "local";
  
@@ -205,7 +307,7 @@ index d7bb565..4ab304b 100644
      /// Initializes a new working copy at `working_copy_path`. The working
      /// copy's state will be stored in the `state_path` directory. The working
      /// copy will have the empty tree checked out.
-@@ -2898,6 +3004,8 @@ impl LocalWorkingCopy {
+@@ -2898,6 +3005,8 @@ impl LocalWorkingCopy {
              checkout_state,
              tree_state: OnceCell::with_value(tree_state),
              tree_state_settings,
@@ -214,7 +316,7 @@ index d7bb565..4ab304b 100644
          })
      }
  
-@@ -2921,6 +3029,8 @@ impl LocalWorkingCopy {
+@@ -2921,6 +3030,8 @@ impl LocalWorkingCopy {
              checkout_state,
              tree_state: OnceCell::new(),
              tree_state_settings,
@@ -223,7 +325,7 @@ index d7bb565..4ab304b 100644
          })
      }
  
-@@ -3025,6 +3135,47 @@ impl WorkingCopyFactory for LocalWorkingCopyFactory {
+@@ -3025,6 +3136,47 @@ impl WorkingCopyFactory for LocalWorkingCopyFactory {
      }
  }
  
@@ -271,7 +373,7 @@ index d7bb565..4ab304b 100644
  /// A working copy that's locked on disk. The lock is held until you call
  /// `finish()` or `discard()`.
  pub struct LockedLocalWorkingCopy {
-@@ -3068,8 +3219,22 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
+@@ -3068,8 +3220,22 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
          &mut self,
          options: &SnapshotOptions,
      ) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
@@ -295,3 +397,16 @@ index d7bb565..4ab304b 100644
          self.tree_state_dirty |= is_dirty;
          Ok((tree_state.current_tree().clone(), stats))
      }
+diff --git a/working-copy/src/working_copy.rs b/working-copy/src/working_copy.rs
+index 7908d57..0576f77 100644
+--- a/working-copy/src/working_copy.rs
++++ b/working-copy/src/working_copy.rs
+@@ -224,6 +224,8 @@ pub type SnapshotProgress<'a> = dyn Fn(&RepoPath) + 'a + Sync;
+ /// Stats about a snapshot operation on a working copy.
+ #[derive(Clone, Debug, Default)]
+ pub struct SnapshotStats {
++    /// Use native SliceVCS ignore-file guidance when reporting skipped files.
++    pub native_ignore: bool,
+     /// List of new (previously untracked) files which are still untracked.
+     pub untracked_paths: BTreeMap<RepoPathBuf, UntrackedReason>,
+     /// Paths that were skipped because their file names aren't valid UTF-8,

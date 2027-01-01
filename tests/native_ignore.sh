@@ -137,7 +137,9 @@ PY
 
     # Explicit user-specified JJ size limits still work; no built-in cap.
     cp arbitrary.bin size-limited.bin
-    "$BIN" --config 'snapshot.max-new-file-size=1048576' file list > "$root/$mode-size-before"
+    "$BIN" --config 'snapshot.max-new-file-size=1048576' file list > "$root/$mode-size-before" 2> "$root/$mode-size-hint"
+    grep -Fq 'Add the file(s) to `.slicevcsignore`' "$root/$mode-size-hint"
+    grep -Fq 'Run `slicevcs config set --repo snapshot.max-new-file-size' "$root/$mode-size-hint"
     if grep -Fxq size-limited.bin "$root/$mode-size-before"; then exit 1; fi
     "$BIN" --ignore-working-copy file list > "$root/$mode-size"
     if grep -Fxq size-limited.bin "$root/$mode-size"; then exit 1; fi

@@ -37,13 +37,16 @@ jobs:
         working-directory: slicevcs
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          # #91: unrelated child spawn can transiently inherit pool leases.
+          # Run every test assertion; dedicated process/concurrency cases remain active.
+          RUST_TEST_THREADS: '1'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           bash tests/bootstrap.sh
           bash scripts/bootstrap.sh --test
-          test "$(git -C ../jj rev-parse HEAD)" = 3a2c6e9302e48e2aaa848f5722d98f5e4d64526b
-          test "$(git -C ../jj rev-parse HEAD^{tree})" = 4057fb204c63d0cd62355844f1fd41fb6c08b4d9
+          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
+          test "$(git -C ../jj rev-parse HEAD^{tree})" = 62c00ee1432232e4474be5016029d5e112c6e74e
           test -z "$(git -C ../jj status --porcelain)"
           cargo build --locked -p slicevcs
       - name: Real native CLI snapshots and explicit staging

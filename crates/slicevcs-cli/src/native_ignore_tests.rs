@@ -5,7 +5,6 @@ use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::local_working_copy::{LocalWorkingCopy, LocalWorkingCopyFactory, LockedLocalWorkingCopy, NativeIgnoreWorkingCopyFactory};
 use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
 use jj_lib::ref_name::WorkspaceName;
-use jj_lib::repo::Repo as _;
 use jj_lib::repo_path::RepoPath;
 use jj_lib::settings::UserSettings;
 use jj_lib::signing_factory::signer_from_settings;

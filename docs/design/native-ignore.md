@@ -49,7 +49,7 @@ captured even if now ignored; deletion can make a path untracked again, and
 historic versions are never retroactively removed. Invalid native paths and
 unsupported special filesystem types retain existing backend restrictions.
 The built-in JJ CLI 1 MiB automatic-add limit is disabled in native mode,
-but explicit user size configuration is honored. `snapshot.auto-track`
+but explicit user size configuration is honored; the refusal hint points to the native ignore file and SliceVCS CLI. `snapshot.auto-track`
 remains an explicit JJ user option. Neither global Git ignore files nor
 `.gitignore` in the working copy govern this native policy.
 
@@ -115,5 +115,6 @@ genuine FUSE-capable environment to exercise ignored paths through actual
 writable callbacks and commit; the ordinary hosted job intentionally
 reports that kernel test not run. `tests/bootstrap.sh` verifies isolated
 deterministic patched-source preparation, identity-independent commit
-derivation and fail-closed pin/tree checks. No public/release or production
-qualification is implied; maintain the explicit FUSE gate separately.
+derivation and fail-closed pin/tree checks. Hosted full Rust test harness is temporarily serial due to the measured
+unrelated subprocess / pool-lease sensitivity in [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91); no test is skipped and the independent process/concurrency fixtures remain active.
+No public/release or production qualification is implied; maintain the explicit FUSE gate separately.
