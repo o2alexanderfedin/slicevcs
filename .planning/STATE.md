@@ -84,5 +84,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2027-01-01 13:31 UTC
-Stopped at: ROADMAP.md, STATE.md and requirement traceability written; not committed
+Stopped at: PR #102 open; Phase 6 still needs one real packaging run on the Linux runner
 Resume file: None
