@@ -51,10 +51,10 @@ created: "2027-01-01"
 
 ## Result
 
-All five checks passed on `037bfe5`. Later commits change only documents.
+All five checks passed on `bfc9417`. Later commits change only documents.
 
-- [Rust tests](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579249): CONT-02, CONT-04, CONT-05
-- [Contract on Linux](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579399): CONT-01, CONT-05
+- [Rust tests](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53184318165): CONT-02, CONT-04, CONT-05
+- [Contract on Linux](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53184318126): CONT-01, CONT-05
 - CONT-03 and CONT-06: the code review compared the record with the code.
 
 **Approval:** automated checks passed; the manual verification above waits for the user

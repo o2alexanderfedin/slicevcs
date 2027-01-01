@@ -1,7 +1,7 @@
 ---
 phase: "1"
 slug: "contract"
-status: draft
+status: verified
 threats_open: 0
 asvs_level: 1
 created: "2027-01-01"
@@ -38,4 +38,5 @@ The descriptions of the threats are in the plan files. Open threats below
 
 The audit found T-01-02 open: public logs showed the work folder of the hosted
 runner and one default log template. No personal data was shown. Fixed after the
-audit.
+audit: [this run](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53184318126)
+shows no such path in the script output.
