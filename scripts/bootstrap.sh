@@ -10,6 +10,7 @@ Usage: scripts/bootstrap.sh [--release] [--test | --prepare-only]
   --test           Run cargo test --locked instead of build.
   --prepare-only   Check/fetch dependencies without running cargo.
 Existing sibling directories must be clean Git worktrees at the exact pins.
+JJ is prepared from its upstream pin plus the checked-in, verified native-ignore patch.
 See docs/build.md for prerequisites, paths and safety details.
 HELP
 }
@@ -43,7 +44,9 @@ git_root=$(git -C "$root" rev-parse --show-toplevel) || die "not a Git checkout"
 [[ "$(cd -- "$git_root" && pwd -P)" == "$root" ]] || die "not the root of a Git checkout"
 # Exact source pins used by the locked workspace and qualification. Update
 # together with the README/CI pins when deliberately changing dependencies.
-jj_pin=7c41378fabc3603d72c4b77fc3ab77cc0aab1412
+jj_base_pin=7c41378fabc3603d72c4b77fc3ab77cc0aab1412
+jj_patch_tree=62c00ee1432232e4474be5016029d5e112c6e74e
+jj_pin=68d933c3a5c0ebaa6472ac73f23831ad6964f27b
 slicefs_pin=b09850e4621a3a94cf9fba5961dbd458a0e74359
 
 # These checks do not change existing refs, index or checkout. Ignore generated
@@ -83,10 +86,29 @@ prepare() {
     # Construct only a private disposable checkout on the same filesystem.
     # A failed fetch leaves no incomplete dependency at its public path.
     stage=$(mktemp -d -- "$parent/.slicevcs-bootstrap-$name.XXXXXXXX")
-    git -c core.hooksPath=/dev/null init -q --template= "$stage/repo"
+    git -c core.hooksPath=/dev/null init -q --template= --object-format=sha1 "$stage/repo"
     git -C "$stage/repo" remote add origin "$url"
-    git -C "$stage/repo" -c core.hooksPath=/dev/null fetch --depth 1 --no-tags origin "$pin"
-    git -C "$stage/repo" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --detach "$pin"
+    local upstream="$pin"
+    if [[ "$name" == jj ]]; then upstream="$jj_base_pin"; fi
+    git -C "$stage/repo" -c core.hooksPath=/dev/null fetch --depth 1 --no-tags origin "$upstream"
+    git -C "$stage/repo" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --detach "$upstream"
+    verify "$stage/repo" "$upstream"
+    if [[ "$name" == jj ]]; then
+        # Patch only this newly fetched private checkout. Never edit an existing
+        # user checkout (even if it is the old, clean upstream pin).
+        git -C "$stage/repo" apply --index --binary "$root/patches/jj-native-ignore.patch"
+        local tree derived
+        tree=$(git -C "$stage/repo" write-tree)
+        [[ "$tree" == "$jj_patch_tree" ]] || die "derived JJ tree does not match the pinned patch"
+        derived=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_AUTHOR_NAME='SliceVCS dependency patch' GIT_AUTHOR_EMAIL='dependencies@slicevcs.invalid' \
+            GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_NAME='SliceVCS dependency patch' \
+            GIT_COMMITTER_EMAIL='dependencies@slicevcs.invalid' GIT_COMMITTER_DATE='@0 +0000' \
+            git -C "$stage/repo" -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" \
+            -p "$jj_base_pin" -m 'SliceVCS reproducible native ignore dependency patch')
+        [[ "$derived" == "$jj_pin" ]] || die "derived JJ commit does not match the pin"
+        git -C "$stage/repo" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --detach "$derived"
+    fi
     verify "$stage/repo" "$pin"
     # GNU mv -T -n never nests the checkout in an existing directory or
     # replaces it. Detect the no-op race even on versions returning success.

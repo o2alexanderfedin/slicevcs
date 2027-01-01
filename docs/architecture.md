@@ -65,6 +65,27 @@ Unknown/missing/incomplete store markers fail before chunk-store opens; no overw
 
 ## View 2 — process (runtime, synchronization and failure)
 
+### Native automatic capture and ignore policy
+
+New local native workspaces use a versioned local Jujutsu working-copy factory,
+`slice-local-ignore-v1`, not the legacy `local` factory. Its existing
+directory snapshot traversal uses the Git-compatible matcher with the
+per-directory name `.slicevcsignore`, not `.gitignore` or global Git ignore
+patterns. Tracking, sparse fallback, explicit force tracking, filesystem
+monitor subtree invalidation and immutable commit storage retain upstream
+semantics. The native factory removes only the implicit JJ 1 MiB size
+default and honors explicit user size settings. The policy is workspace
+metadata, not a new SliceFS storage format or a reason to rewrite history.
+
+Legacy workspace migration locks the working copy, resets its old filesystem
+monitor clock and atomically records the new working-copy type without a
+snapshot. Older binaries refuse the unknown type; migration must be done
+with other clients stopped. Explicit staged or mounted projected writes
+continue to publish the exact selected immutable root; ignore rules do not
+silently discard an explicit staged edit. Native capture and Git projection
+are distinct. See [native ignore design](design/native-ignore.md) for scope,
+dependency provenance and acceptance tests.
+
 ### Scenario A: lazy view and immutable generations
 
 ```mermaid
