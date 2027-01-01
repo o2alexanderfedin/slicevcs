@@ -49,7 +49,7 @@ key-decisions:
 patterns-established:
   - "Where a reader gives no error text, the test first shows that a plain rewrite of the file is accepted"
 
-requirements-completed: []
+requirements-completed: [CONT-05, CONT-06]
 
 coverage:
   - id: D1
@@ -104,7 +104,7 @@ The mirror policy, the mirror map and the mirror outbox all store this value. A 
 
 - 16 new `refuses_unknown_` tests and `extra_projection_field_is_ignored_today` pass on the pushed commit.
 - The binary test suite went from 46 to 62 tests, and the library suite from 18 to 19 (the checkpoint test).
-- Only test modules changed. `native_git/worker.rs` got its first one. Product code, `Cargo.toml` and `Cargo.lock` did not change.
+- Product code, `Cargo.toml` and `Cargo.lock` did not change. `native_git/worker.rs` got its first test module. Outside test modules, its last line only got the missing final newline.
 
 ## Test results
 
@@ -163,7 +163,7 @@ See `key-decisions`.
 No auto-fixed issues. No product code change.
 
 - `extra_projection_field_is_ignored_today` also checks that a new write does not keep the extra field. The threat register (T-01-19) names this loss.
-- CONT-05 and CONT-06 are not marked complete, and `requirements-completed` is empty. Plans 06 and 07 list the same requirements and finish them.
+- `requirements.mark-complete` was not run. `requirements-completed` copies the plan's IDs, but CONT-05 and CONT-06 stay open in REQUIREMENTS.md, because plans 06 and 07 also list them. Plans 01-01 and 01-03 did the same for CONT-01.
 - The commit trailer is `Claude Opus 5.6`, as the plan says. The executor model was Claude Sonnet 5.6.
 
 ## Issues Encountered
