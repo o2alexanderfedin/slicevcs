@@ -16,7 +16,8 @@ untrusted public pull-request code.
    scoped remote/loopback and supervisor. For v0.3.0, the explicit
    GitHub/Dispatcher pilot is a separate required check. Do not claim a fixture
    is the external pilot or bypass a failed/incomplete gate.
-4. Run `cargo metadata --locked --format-version 1` and
+4. Run `cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu`
+   (only crates for the released platform) and
    `scripts/release/package.py` with the exact qualified source commit,
    executable, metadata, real FUSE test log and successful runtime gate log.
    Verify the archive checksum, extracted executable hash and version, included

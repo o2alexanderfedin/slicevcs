@@ -40,7 +40,7 @@ jobs:
           bash tests/bootstrap.sh
           bash scripts/bootstrap.sh --release
           mkdir ../out
-          cargo metadata --locked --format-version 1 > ../out/metadata.json
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > ../out/metadata.json
           cp target/release/slicevcs ../out/
           (cd ../out && sha256sum slicevcs | tee slicevcs.sha256)
           # Cargo's output folder is the only allowed change.
@@ -195,7 +195,7 @@ jobs:
         run: |
           (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs)
           bash scripts/bootstrap.sh --prepare-only
-          cargo metadata --locked --format-version 1 > ../metadata.json
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > ../metadata.json
           # This job runs only when all test jobs passed.
           {
             cat ../logs/{history,format,projection}.log
