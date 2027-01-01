@@ -14,7 +14,7 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
-**Try it:** [v0.2.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0) provides a qualified Linux x86-64 GNU binary, including experimental opt-in writable FUSE, independent local pooled workspaces, full-history Git import and imported-history-only export. Use disposable test data only. See the [v0.2.0 release notes](docs/releases/v0.2.0.md) for the exact qualification, compatibility and performance boundaries.
+**Try it:** [v0.3.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.0) offers a qualified Linux x86-64 GNU binary, adding optional native-to-Git mirroring, standard Git ignore semantics and explicitly scoped remote transport to the earlier writable FUSE, local pools and lossless imported-history export. Use disposable test data only. See the [v0.3.0 release notes](docs/releases/v0.3.0.md) for exact evidence and limitations.
 
 **Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
@@ -101,7 +101,7 @@ End-to-end remote SliceVCS qualification remains pending.
 | Working copy | Native read-only projection, staged CLI edits and bounded opt-in regular-file writable Linux FUSE qualified locally |
 | Metadata | Stable revision/tree identities and durable publication; prototype metadata uses Jujutsu SimpleBackend |
 | Replication and access | Planned authenticated references, missing-chunk transfer, retention and ACL enforcement |
-| Interoperability | Full-history Git import and imported-history-only export qualified locally; native export/transport planned; stock Git is not a drop-in client |
+| Interoperability | Full-history Git import and imported-history-only export; native-to-Git mirror with standard ignore and explicitly scoped one-way transport; stock Git is not a drop-in native client |
 
 The native projection does not synthesize a Git object database. Jujutsu
 supplies VCS behavior through its existing Rust extension points rather than
@@ -121,15 +121,15 @@ native SliceVCS repository today.
   staged writers are supported for the tested local configurations.
 - **Qualified interoperability and onboarding:** export previously imported,
   unmodified Git history to a fresh bare Git repository, preserving object
-  IDs and refs; reproducible pinned source bootstrap. Export of new native
-  commits, general Git transport and continuous mirroring are separate work.
+  IDs and refs; reproducible pinned source bootstrap. Projection of new native
+  commits to Git is available separately via the v0.3.0 native-to-Git mirror, with scoped remote transport and independently supervised workers; see the mirror guide below.
 - **Later:** general writable POSIX conformance, concurrent writable pooled
   mounts, authenticated remote synchronization, production ACL enforcement,
   safe history-aware GC and representative scale/real-workload benchmarks.
 
 Track the implementation in [epic #1](https://github.com/o2alexanderfedin/slicevcs/issues/1).
 See [architecture](docs/architecture.md), [adoption guide](docs/adoption.md)
-and [release notes](docs/releases/v0.2.0.md) for the acceptance boundaries.
+and [release notes](docs/releases/v0.3.0.md) for the acceptance boundaries.
 
 ## Build from source
 
@@ -140,7 +140,7 @@ sibling directories; it never overwrites mismatched or dirty existing checkouts.
 ```sh
 git clone https://github.com/o2alexanderfedin/slicevcs.git
 cd slicevcs
-git checkout v0.2.0  # or develop for ongoing work
+git checkout v0.3.0  # or develop for ongoing work
 ./scripts/bootstrap.sh --release
 ./scripts/bootstrap.sh --test
 ```
@@ -174,7 +174,27 @@ mkdir "$WORK/mount"
 The default projected mount remains read-only. Bounded writable projections
 require an explicit opt-in; see [writable FUSE limitations](docs/design/writable-fuse-callbacks.md).
 The Git importer and imported-history-only export are included, but existing
-Git tools cannot read the native store directly. There is no production
+Git tools cannot read the native store directly.
+
+Starting with v0.3.0, the optional native-to-Git mirror uses standard Git
+ignore semantics by default. A new configured local mirror follows committed
+.gitignore rules, preserves already tracked paths (including original imported
+Git history), and can deliberately force-add arbitrary captured files:
+
+```sh
+slicevcs mirror configure /local/mirror.git --bookmark main
+slicevcs mirror worker --once
+# An independent full mirror includes all Git-representable committed paths:
+slicevcs mirror configure /local/full.git --bookmark main --mode full
+```
+
+See the [Git-ignore and force-add guide](docs/design/source-mirror-projection.md)
+for the explicit commit-bound `mirror add -f`, policy migration, restricted
+operational scope and limitations. Mirroring is enabled by default but no
+destination is inferred. Remote push needs separate explicit authorization.
+There is no application-defined content/extension/secret filter; Git tracking
+is a deliberate user choice. The rejected legacy source-only projection
+cannot silently widen an existing mirror. See the [v0.3.0 release notes](docs/releases/v0.3.0.md) for evidence and limitations. The installed archive includes the optional foreground supervisor at `scripts/mirror-supervise.py`. There is no production
 remote server, encryption or GC guarantee. Data retention and garbage
 collection are distinct from cache eviction; native destructive GC and
 operation-history pruning are deliberately refused until safe reachability

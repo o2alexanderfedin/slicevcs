@@ -8,6 +8,8 @@ mod store_format;
 mod pool;
 mod git_source;
 mod git_import;
+mod native_git;
+mod pack_pin;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
@@ -34,6 +36,8 @@ enum Command {
     VerifyGitImport { source: std::path::PathBuf },
     /// Reconstruct a frozen imported SHA-1 mirror into a new bare Git repository.
     ExportGit { destination: std::path::PathBuf, #[arg(long)] imported_history_only: bool },
+    /// Configure and explicitly sync a local Git projection of a published bookmark.
+    Mirror { #[command(subcommand)] command: MirrorCommand },
     /// Add a projected workspace; writable staging requires explicit opt-in.
     ProjectAdd { destination: std::path::PathBuf, #[arg(long, default_value="projected")] name: String, #[arg(long)] writable: bool },
     /// Stage an entire regular file from a local source into a writable projection.
@@ -89,6 +93,53 @@ enum Command {
     OverlayRead { directory:std::path::PathBuf, path:String, #[arg(long,default_value_t=0)] offset:u64, #[arg(long)] length:Option<u64> },
 }
 
+#[derive(clap::ValueEnum,Clone,Copy,Debug,PartialEq,Eq)]
+enum MirrorMode{Gitignore,Full}
+#[cfg(target_os="linux")]
+#[derive(clap::Subcommand,Clone,Debug)]
+enum RemoteMirrorCommand{
+    /// Explicitly authorize one endpoint/ref; no connection is made by configure.
+    Configure { #[arg(long)] url:Option<String>,#[arg(long)] local_path:Option<std::path::PathBuf>,
+        #[arg(long="ref")] reference:String,#[arg(long)] credential_helper:Option<std::path::PathBuf> },
+    Status,
+    Enable,
+    Disable,
+    Outbox,
+    /// Independently supervised scoped remote worker; never chooses an endpoint.
+    Worker { #[arg(long)] once:bool,#[arg(long)] retry:bool,
+        #[arg(long,default_value_t=1000)] interval_ms:u64,#[arg(long,default_value_t=120)] timeout_secs:u64 },
+}
+#[derive(clap::Subcommand, Clone, Debug)]
+enum MirrorCommand {
+    /// Configure or operate an explicitly authorized scoped remote transport.
+    #[cfg(target_os="linux")]
+    Remote { #[command(subcommand)] command:RemoteMirrorCommand },
+    /// Select a new local bare destination; does not sync or push.
+    Configure { destination:std::path::PathBuf,#[arg(long)] bookmark:String,
+        #[arg(long,value_enum,default_value_t=MirrorMode::Gitignore)] mode:MirrorMode },
+    /// Force-add exact file paths from a not-yet-projected committed native revision.
+    Add { #[arg(short='f',long)] force:bool,#[arg(long)] commit:String,#[arg(required=true,last=true)] paths:Vec<String> },
+    /// Show policy and configuration; enabled by default, unconfigured is inert.
+    Status,
+    /// Disable mirroring without deleting mirror history.
+    Disable,
+    /// Enable mirroring (still inert until configured).
+    Enable,
+    /// Manually update the explicitly configured local published bookmark.
+    Sync,
+    /// Observe the latest published selected bookmark and durably coalesce a local intent.
+    Observe,
+    /// Show the eligible local intent; stale policy generations are never eligible.
+    Outbox,
+    /// Experimental immutable local payload pin read (no Git effects; qualification only).
+    #[cfg(unix)]
+    PinRead { #[arg(long)] bookmark:String, #[arg(long)] expected_operation:String, #[arg(long)] expected_head:String, path:String },
+    /// Supervised local mirror worker; no remote transport or implicit daemon installation.
+    #[cfg(target_os="linux")]
+    Worker { #[arg(long)] once:bool, #[arg(long)] retry:bool, #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long,default_value_t=16_u64*1024*1024*1024)] max_stage_bytes:u64 },
+    /// Poll published operations without opening a native backend or performing Git writes.
+    Watch { #[arg(long,default_value_t=1000)] interval_ms:u64, #[arg(long)] observations:Option<u64> },
+}
 async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Result<(), CommandError> {
     use jj_cli::command_error::user_error;
     use jj_lib::{backend::TreeValue, repo::Repo as _};
@@ -147,6 +198,153 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 return Err(user_error("Not a native SliceVCS repository"));
             }
             git_import::export(&repo,workspace.repo_path(),&helper.cwd().join(destination)).await.map_err(user_error)?;
+            Ok(())
+        }
+        Command::Mirror { command } => {
+            #[cfg(target_os="linux")]
+            if let MirrorCommand::Remote{command:remote}=&command {
+                use native_git::remote as transport;
+                if !helper.is_at_head_operation(){return Err(user_error("Remote mirror requires current published operations"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                let value=match remote{
+                    RemoteMirrorCommand::Configure{url,local_path,reference,credential_helper}=>{
+                        let local=local_path.as_ref().map(|p|helper.cwd().join(p));
+                        let credential=credential_helper.as_ref().map(|p|helper.cwd().join(p));
+                        serde_json::to_value(transport::configure(&repo_path,url.as_deref(),local.as_deref(),reference.clone(),credential.as_deref()).map_err(user_error)?)
+                    }
+                    RemoteMirrorCommand::Status=>serde_json::to_value(transport::status(&repo_path).map_err(user_error)?),
+                    RemoteMirrorCommand::Enable=>serde_json::to_value(transport::set_enabled(&repo_path,true).map_err(user_error)?),
+                    RemoteMirrorCommand::Disable=>serde_json::to_value(transport::set_enabled(&repo_path,false).map_err(user_error)?),
+                    RemoteMirrorCommand::Outbox=>Ok(transport::outbox(&repo_path).map_err(user_error)?),
+                    RemoteMirrorCommand::Worker{once,retry,interval_ms,timeout_secs}=>{
+                        if !(100..=60_000).contains(interval_ms)||(*retry&& !*once)||!(1..=300).contains(timeout_secs){
+                            return Err(user_error("Remote worker interval 100..60000 ms; timeout 1..300 seconds; --retry requires --once"));
+                        }
+                        loop{
+                            let value=match transport::run_once(&repo_path,*timeout_secs,*retry).await{
+                                Ok(outcome)=>serde_json::to_value(outcome).map_err(user_error)?,
+                                Err(_)=>serde_json::json!({"state":"remote_worker_error","reason":"local_configuration_or_receipt_unavailable"}),
+                            };
+                            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                            writer.write_all(b"\n").map_err(user_error)?;writer.flush().map_err(user_error)?;
+                            if *once{return Ok(());}
+                            std::thread::sleep(std::time::Duration::from_millis(*interval_ms));
+                        }
+                    }
+                }.map_err(user_error)?;
+                serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
+            #[cfg(unix)]
+            if let MirrorCommand::PinRead{bookmark,expected_operation,expected_head,path}=&command {
+                if !helper.is_at_head_operation(){return Err(user_error("Pinned mirror read requires current published operation"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let options=helper.settings().merge_options().map_err(user_error)?;
+                let mut writer=ui.stdout_formatter();
+                native_git::read_pinned(&repo_path,bookmark,expected_operation,expected_head,path,options,&mut writer).await.map_err(user_error)?;
+                return Ok(());
+            }
+            #[cfg(target_os="linux")]
+            if let MirrorCommand::Worker{once,retry,interval_ms,max_stage_bytes}=&command {
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror worker requires current published operations"));}
+                if !(100..=60_000).contains(interval_ms)||(*retry&& !*once){return Err(user_error("Worker interval must be 100..60000 ms; --retry requires --once"));}
+                if !(1..=4_u64*1024*1024*1024*1024).contains(max_stage_bytes){return Err(user_error("Worker max-stage-bytes outside 1..4TiB"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                loop{
+                    let options=helper.settings().merge_options().map_err(user_error)?;
+                    let value=match native_git::worker::run_once(&repo_path,options,*max_stage_bytes,*retry).await {
+                        Ok(v)=>serde_json::to_value(v).map_err(user_error)?,
+                        Err(e) if *once=>return Err(user_error(e)),
+                        Err(e)=>serde_json::json!({"state":"observation_error","error":e.to_string()}),
+                    };
+                    serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                    writer.write_all(b"\n").map_err(user_error)?;writer.flush().map_err(user_error)?;
+                    if *once{return Ok(());}
+                    std::thread::sleep(std::time::Duration::from_millis(*interval_ms));
+                }
+            }
+            // Observer avoids workspace loading entirely: generic loading can
+            // rebuild an index or refuse a concurrent native pool writer.
+            if matches!(&command,MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}) {
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror observation uses current published operations only"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                let mut writer=ui.stdout_formatter();
+                match command {
+                    MirrorCommand::Observe=>serde_json::to_writer(&mut writer,&native_git::observe(&repo_path).await.map_err(user_error)?).map_err(user_error)?,
+                    MirrorCommand::Outbox=>serde_json::to_writer(&mut writer,&native_git::outbox_status(&repo_path).map_err(user_error)?).map_err(user_error)?,
+                    MirrorCommand::Watch{interval_ms,observations}=>{
+                        if !(100..=60_000).contains(&interval_ms)||observations==Some(0){return Err(user_error("Watch interval must be 100..60000 ms and observations must be positive"));}
+                        let mut done=0u64;
+                        loop {
+                            // In the foreground, stdout is intended for a service supervisor.
+                            // An unavailable/conflicted operation is retried, never sent.
+                            let value=match native_git::observe(&repo_path).await {
+                                Ok(observation)=>serde_json::to_value(observation).map_err(user_error)?,
+                                Err(e)=>serde_json::json!({"state":"observation_error","error":e.to_string(),"sender_supported":false}),
+                            };
+                            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                            writer.write_all(b"\n").map_err(user_error)?;
+                            writer.flush().map_err(user_error)?;
+                            done=done.saturating_add(1);
+                            if observations==Some(done){return Ok(());}
+                            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+                        }
+                    }
+                    _=>unreachable!(),
+                }
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
+            // Policy-only control must work while native writers and both
+            // supervised mirror workers run. Validate the native metadata
+            // marker without instantiating a backend or taking its writer lease.
+            if matches!(&command,MirrorCommand::Status|MirrorCommand::Enable|MirrorCommand::Disable){
+                if !helper.is_at_head_operation(){return Err(user_error("Mirror policy uses current published operations only"));}
+                let repo_path=helper.workspace_loader()?.repo_path().to_path_buf();
+                native_git::validate_policy_root(&repo_path).map_err(user_error)?;
+                let value=match command{
+                    MirrorCommand::Status=>native_git::status(&repo_path),
+                    MirrorCommand::Enable=>native_git::set_enabled(&repo_path,true),
+                    MirrorCommand::Disable=>native_git::set_enabled(&repo_path,false),
+                    _=>unreachable!(),
+                }.map_err(user_error)?;
+                let mut writer=ui.stdout_formatter();
+                serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+                writer.write_all(b"\n").map_err(user_error)?;
+                return Ok(());
+            }
+            let workspace=helper.load_workspace()?;
+            let loader=workspace.repo_loader();
+            if loader.store().backend_impl::<SliceBackend>().is_none(){
+                return Err(user_error("Not a native SliceVCS repository"));
+            }
+            let repo_path=workspace.repo_path();
+            let value=match command {
+                MirrorCommand::Configure{destination,bookmark,mode} =>{
+                    use native_git::projection_policy::Projection;
+                    let projection=match mode{MirrorMode::Full=>Projection::Full,MirrorMode::Gitignore=>Projection::Gitignore};
+                    serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark,projection).map_err(user_error)?)
+                },
+                MirrorCommand::Add{force,commit,paths}=>{
+                    if !force{return Err(user_error("mirror add requires -f")); }
+                    serde_json::to_value(native_git::force_add(loader,repo_path,&commit,paths).await.map_err(user_error)?)
+                },
+                MirrorCommand::Status|MirrorCommand::Disable|MirrorCommand::Enable=>unreachable!(),
+                MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),
+                MirrorCommand::Observe|MirrorCommand::Outbox|MirrorCommand::Watch{..}=>unreachable!(),
+                #[cfg(unix)]
+                MirrorCommand::PinRead{..}=>unreachable!(),
+                #[cfg(target_os="linux")]
+                MirrorCommand::Worker{..}=>unreachable!(),
+                #[cfg(target_os="linux")]
+                MirrorCommand::Remote{..}=>unreachable!(),
+            }.map_err(user_error)?;
+            let mut writer=ui.stdout_formatter();
+            serde_json::to_writer(&mut writer,&value).map_err(user_error)?;
+            writer.write_all(b"\n").map_err(user_error)?;
             Ok(())
         }
         Command::ProjectAdd { destination, name, writable } => {

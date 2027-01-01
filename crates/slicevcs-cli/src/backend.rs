@@ -14,6 +14,12 @@ use chunk_store::{ChunkStore, Options};
 use slicefs::content;
 use slicefs_traits::ObjectKey;
 
+#[cfg(test)]
+thread_local!{
+    static FILE_READ_TRACE:std::cell::RefCell<Vec<String>>=const{std::cell::RefCell::new(Vec::new())};
+}
+#[cfg(test)]
+pub(crate) fn take_file_read_trace()->Vec<String>{FILE_READ_TRACE.with(|trace|std::mem::take(&mut *trace.borrow_mut()))}
 fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError {
     BackendError::Other(e.into())
 }
@@ -27,6 +33,7 @@ pub(crate) struct SliceBackend {
     pool_guard: Option<Arc<std::fs::File>>,
     readonly: bool,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
+    _mirror_pin: Option<Arc<crate::pack_pin::PackPin>>,
 }
 impl fmt::Debug for SliceBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -50,7 +57,7 @@ impl SliceBackend {
         else if packed_mode {crate::store_format::publish_packed(path)}
         else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
         Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed,
-            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None })
+            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Before publishing a local overlay root, flush each newly referenced
     // legacy ancestor metadata object. Packed-tree writes already sync their
@@ -79,7 +86,7 @@ impl SliceBackend {
         let chunk_path=attached.as_ref().map(|p|p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
         Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed,
-            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None })
+            pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Never registered as the generic JJ backend factory. Only explicitly
     // immutable pooled views may acquire shared admission.
@@ -95,7 +102,29 @@ impl SliceBackend {
             scratch:Some(scratch.path().to_owned()),..Options::default()
         }).map_err(BackendLoadError::new)?;
         Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
-            pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch)})
+            pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch),_mirror_pin:None})
+    }
+    // Independent pack snapshot for a background projection prerequisite.
+    // Never use the source directly or weaken native pool admission.
+    #[cfg(unix)]
+    pub(crate) fn load_mirror_pinned(path:&Path)->Result<Self,BackendLoadError>{
+        fn source(path:&Path)->io::Result<(bool,PathBuf)>{
+            let mode=crate::store_format::validate_mode(path)?;
+            let source=if mode.pooled{crate::pool::mirror_pin_source(path)?}else{path.join("slice-chunks").canonicalize()?};
+            Ok((mode.packed,source))
+        }
+        let (packed_mode,chunks_path)=source(path).map_err(BackendLoadError::new)?;
+        let pin=Arc::new(crate::pack_pin::PackPin::acquire(&chunks_path).map_err(BackendLoadError::new)?);
+        // Tracked pool binding and product format must still point at the same
+        // depot. A concurrent writer can publish during these read-only checks.
+        if source(path).map_err(BackendLoadError::new)?!=(packed_mode,chunks_path){
+            return Err(BackendLoadError::new(io::Error::other("native mirror pin source changed")));
+        }
+        let packed=if packed_mode{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
+        let chunks=ChunkStore::read_only_dir(&pin.depot,Options{scratch:Some(pin.scratch.clone()),..Options::default()})
+            .map_err(BackendLoadError::new)?;
+        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+            pool_guard:None,readonly:true,_reader_scratch:None,_mirror_pin:Some(pin)})
     }
     /// Standalone workspaces permit external CLI staging while mounted. A
     /// read-only refresh of their durable pack inventory must not acquire an
@@ -116,6 +145,7 @@ struct StreamReader {
     offset: u64,
     _pool_guard: Option<Arc<std::fs::File>>,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
+    _mirror_pin: Option<Arc<crate::pack_pin::PackPin>>,
 }
 impl io::Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -142,12 +172,13 @@ impl Backend for SliceBackend {
     fn concurrency(&self) -> usize { 1 }
 
     async fn read_file(&self, path: &RepoPath, id: &FileId) -> BackendResult<Pin<Box<dyn AsyncRead + Send>>> {
+        #[cfg(test)] FILE_READ_TRACE.with(|trace|trace.borrow_mut().push(id.hex()));
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
         let reader = content::Reader::open(&self.chunks, &ObjectKey(bytes))
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
-        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone() })))
+        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
     }
     async fn write_file(&self, _path: &RepoPath, input: &mut (dyn AsyncRead + Send + Unpin)) -> BackendResult<FileId> {
         self.ensure_writable()?;
