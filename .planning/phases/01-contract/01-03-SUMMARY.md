@@ -95,7 +95,7 @@ status: complete
 
 ## Findings for the user
 
-1. After an interrupted rebase in a writable projection, `workspace update-stale` takes a staged edit out of the workspace. `@` does not have the file, `project-read` fails and `project-overlay-status` shows no staged edit. The edit is not destroyed: a second, divergent commit holds it, and `restore --from` brought it back. The command output says `(divergent)` but does not name the file. No product code was changed.
+1. After an interrupted rebase in a writable projection, `workspace update-stale` takes a staged edit out of the workspace. `@` does not have the file, `project-read` fails and `project-overlay-status` shows no staged edit. The edit is not destroyed: a second, divergent commit holds it, and `restore --from` brought it back. The command output says `(divergent)` but does not name the file. After `restore`, `@` was still divergent; ending the divergence was not run. The same step on disk (saving the old state as a divergent commit) was seen after the kill during the working-copy update, so this may not be special to projections. No product code was changed.
 2. Present behavior that the Phase 3 decisions change: two edits of one binary file are joined without a conflict (MERG-01); rename/delete and rename/rename give no conflict (MERG-02, MERG-03); a projected workspace publishes an operation with a conflicted `@` and then refuses to open it (MERG-06, MERG-07).
 
 ## Performance
@@ -140,11 +140,11 @@ The observed results match the predictions in 01-RESEARCH.md where there was one
 
 ## Verification
 
-All plan verify commands exit 0 on the pushed commit `3d8bbaa`:
+All plan verify commands exit 0. Each ran while HEAD was the pushed commit:
 
 - Task 1: `bash -n` and `finish` name for the three scripts.
-- Task 2: run with five different `CONTRACT_PASS` lines (checked on `14c65a1`).
-- Task 3: successful run with `CONTRACT_PASS merge_cases`; results file and expected file committed, six `Commit:` lines that each have a run, no user path or address.
+- Task 2: run with five different `CONTRACT_PASS` lines (on `4a5a1f4`, run 53164586010).
+- Task 3 (on `3d8bbaa`): successful run with `CONTRACT_PASS merge_cases`; results file and expected file committed, six `Commit:` lines that each have a run, no user path or address.
 
 ## Decisions Made
 
@@ -166,6 +166,7 @@ See `key-decisions`.
 - Case a: a `resolve` way out besides `abandon`, and `undo` from the main workspace for the rebase trigger.
 - Case b: a control with no change, and a new overlay after `hold`.
 - Case d: reading and restoring the staged file from the divergent commit, and `update-stale` after each kill (`4a5a1f4`).
+- The 19 lines that plan 01-01 pinned now have `plain.new.*` names. 14 keep their key and value. `new_exit` and `new_message` are now `trigger_exit` and `trigger_message`, with the same values. `after_head_exit` is gone. `before_project_read` is now a setup check, not a saved line. The case-a section of the results file now names `b01752a`.
 - The window 2 kill uses `rebase -r @ -d A` and watches `b.txt`, because the rebase in 01-RESEARCH.md does not remove `c.txt`.
 - The commit trailer is `Claude Opus 5.6`, as the plan says. The executor model was Claude Sonnet 5.6.
 
@@ -173,10 +174,12 @@ See `key-decisions`.
 
 ## Issues Encountered
 
-None.
+- `state.update-progress` was skipped by the tool (`phase scope is unscoped`), so the progress bar in STATE.md did not change.
+- The case-a text in the results file says that two ways out worked for both triggers. Its table shows three: `op restore`, resolve from the main workspace, and `new A` then `update-stale`. Correct the sentence with the next push.
 
 ## Not Verified
 
+- Interrupted rebase on disk: an edit that was not yet snapshotted.
 - Overlay: a new overlay onto a head that changed the same file.
 - Mirror: remote transport, mode `gitignore`, and deleting the Git ref by hand.
 - Interrupted rebase: packed trees and pooled stores, and power loss.
