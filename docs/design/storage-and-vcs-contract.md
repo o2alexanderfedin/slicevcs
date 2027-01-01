@@ -69,7 +69,8 @@ on store format 1:
 
 ## Conflicts
 
-- **Today**: conflicts are stored in commits.
+- **Today**: conflicts are stored in commits
+  ([result](contract-linux-results.md#conflict-in-a-projected-workspace)).
 - **Today**: `publish-ref` checks only the commit that it publishes, and
   `overlay-publish` only the base (read in the code, not tested). `mirror sync`
   refuses a conflicted commit anywhere in the history that it converts (read in
@@ -169,7 +170,8 @@ loss.
 
 ## Saved formats
 
-General rule: there is no automatic upgrade. One explicit migration exists
+General rule (**Today**, except where the table says otherwise): there is no
+automatic upgrade. One explicit migration exists
 today, `native-ignore-enable` for an on-disk workspace. An unknown version is refused and
 left unchanged. A new version needs a written failure, migration and rollback
 rule first. Known exceptions today: an unknown publication receipt name, an

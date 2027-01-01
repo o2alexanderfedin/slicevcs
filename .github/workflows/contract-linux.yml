@@ -57,7 +57,7 @@ jobs:
             mkdir -p "$WORKROOT/logs"
             rc=0
             echo "::group::$name"
-            timeout -k 10 600 bash "$script" 2>&1 | tee "$base/logs/$name.log" || rc=$?
+            timeout -k 10 600 bash "$script" 2>&1 | sed "s#$WORKROOT#[work]#g" | tee "$base/logs/$name.log" || rc=$?
             echo "::endgroup::"
             if [[ $rc != 0 ]] || ! grep -qx "CONTRACT_PASS $name" "$base/logs/$name.log"; then
               echo "FAILED $name (exit $rc)"

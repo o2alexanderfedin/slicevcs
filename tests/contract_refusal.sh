@@ -181,7 +181,7 @@ new_repository() {
 # The store, pool and tree files, on all four formats.
 for number in 1 4 5 6; do
     new_repository "format$number" "$number"
-    commands=('log --ignore-working-copy' status)
+    commands=('log --ignore-working-copy --no-graph -T commit_id' status)
     folders=("$store")
     if [[ $format == [56] ]]; then folders+=("$dir/pool"); fi
     metadata=("$repo/.jj")
