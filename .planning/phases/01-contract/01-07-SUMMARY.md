@@ -154,6 +154,15 @@ See `key-decisions`.
 - One file of the pinned Jujutsu source (`simple_backend.rs`) was read from GitHub, to check the tree reader. Its `read_tree` does not compare the hash.
 - The commit trailer is `Claude Opus 5.6`, as the plan says. The executor model was Claude Sonnet 5.6.
 
+## Issues Encountered
+
+Two sentences in the pushed record say more than the evidence shows. Correct them with the next push:
+
+- Workspace: "selecting another commit while a projection has staged edits is refused". This is the guard in `select`, read in the code. In the observed `update-stale` with a staged edit (exit 0), the command was not refused, and the edit went into a divergent commit.
+- Saved formats, "Known exceptions": it says that a plain tree file with another first byte is not refused. The code shows only that the content hash is not compared. A decode error is still possible. The table cell is correct.
+
+Tool results: `state.update-progress` was skipped again (`phase scope is unscoped`), so STATE.md still shows 0%. The ROADMAP progress row shows "In Progress" with 7/7 plans.
+
 ## Not Verified
 
 - In the table: the chunk store `SFM1` row; commits, trees, symlinks, conflicts, operation store, operation heads and index; the size limit of `projection.json`; an unknown packed tree record name; `metadata.bin` and `INCOMPLETE`.
