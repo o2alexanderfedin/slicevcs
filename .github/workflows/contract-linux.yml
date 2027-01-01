@@ -1,0 +1,77 @@
+name: Contract on Linux
+# Runs every tests/contract_*.sh with real FUSE and compares the RESULT lines
+# with tests/contract_expected.txt. Logs are public: synthetic data only.
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/bootstrap.sh'
+      - 'tests/contract_*'
+      - 'tests/lib/contract.sh'
+      - '.github/workflows/contract-linux.yml'
+permissions:
+  contents: read
+concurrency:
+  group: contract-linux-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: slicevcs
+          persist-credentials: false
+      - name: Native build and mount dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make openssh-server openssl fuse3 strace
+      - name: Locked build
+        working-directory: slicevcs
+        run: |
+          bash scripts/bootstrap.sh
+          test -c /dev/fuse
+      - name: Run every contract script
+        working-directory: slicevcs
+        run: |
+          set -euo pipefail
+          export BIN="$PWD/target/debug/slicevcs"
+          base="$RUNNER_TEMP/contract"
+          mkdir -p "$base/logs"
+          failed=()
+          for script in tests/contract_*.sh; do
+            name=${script#tests/contract_}
+            name=${name%.sh}
+            export WORKROOT="$base/$name"
+            mkdir -p "$WORKROOT/logs"
+            rc=0
+            echo "::group::$name"
+            timeout -k 10 600 bash "$script" 2>&1 | tee "$base/logs/$name.log" || rc=$?
+            echo "::endgroup::"
+            if [[ $rc != 0 ]] || ! grep -qx "CONTRACT_PASS $name" "$base/logs/$name.log"; then
+              echo "FAILED $name (exit $rc)"
+              failed+=("$name")
+            fi
+          done
+          echo "Failed: ${failed[*]:-none}"
+          [[ ${#failed[@]} == 0 ]]
+      - name: Compare the results with tests/contract_expected.txt
+        if: ${{ !cancelled() }}
+        working-directory: slicevcs
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/contract/logs"
+          cat "$logs"/*.log | grep '^RESULT ' | LC_ALL=C sort | tee "$logs/results.txt"
+          diff -u tests/contract_expected.txt "$logs/results.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: contract-logs
+          path: ${{ runner.temp }}/contract/logs/
