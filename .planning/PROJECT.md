@@ -13,7 +13,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 **Goal:** A user can compare, merge, rebase, revert and undo work locally, with explicit conflicts and no lost history.
 
 **Target features:**
-- Finish work already started: pool lease fix ([#91](https://github.com/o2alexanderfedin/slicevcs/issues/91), PR #92) and native `.slicevcsignore` ([#87](https://github.com/o2alexanderfedin/slicevcs/issues/87), PR #90)
+- Finish work already started: native `.slicevcsignore` ([#87](https://github.com/o2alexanderfedin/slicevcs/issues/87), PR #90). The pool lease fix ([#91](https://github.com/o2alexanderfedin/slicevcs/issues/91), PR #92) is merged.
 - Storage and VCS contract: written decision record, contract tests, version refusal and migration rules ([#6](https://github.com/o2alexanderfedin/slicevcs/issues/6))
 - Status, tree diff with renames, and path history ([#4](https://github.com/o2alexanderfedin/slicevcs/issues/4))
 - Deterministic three-way merge with explicit conflicts ([#11](https://github.com/o2alexanderfedin/slicevcs/issues/11))
@@ -35,11 +35,11 @@ Saved history is never silently lost or changed: any committed state can be foun
 - ✓ Trusted local pool: independent histories sharing chunks (v0.2.0)
 - ✓ Metadata-only diff between immutable revisions, and a read-only retention inventory (v0.2.0)
 - ✓ One-command pinned bootstrap and locked build (v0.2.0)
+- ✓ Pool lease is released at its final owner (#91, PR #92, merged to `develop`, not released)
 - ✓ Native-to-Git mirror with Git-ignore projection and a scoped remote push (v0.3.0)
 
 ### Active
 
-- [ ] Pool lease is released at its final owner (#91, PR #92)
 - [ ] Native `.slicevcsignore` with Git-compatible rules (#87, PR #90)
 - [ ] Documented, tested storage and VCS contract (#6)
 - [ ] Status, rename-aware diff and path history (#4)
@@ -79,7 +79,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 | v0.4.0 covers #6, #4, #11, #10 and #65 | Roadmap M3 chain; #8 and #9 wait on #5 and #14 | — Pending |
 | #87 and #91 added to v0.4.0 | Partly done issues are selected too; both have tested draft PRs to finish | — Pending |
 | #71 added to v0.4.0 | Close to done, and merge and rebase affect the mirror | — Pending |
-| PRs #90 and #92 are finished in another session | Avoids two sessions changing the same branches | — Pending |
+| PR #90 is finished in another session | Avoids two sessions changing the same branches | — Pending |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution

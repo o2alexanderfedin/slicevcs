@@ -3,7 +3,7 @@
 **Project:** SliceVCS, milestone v0.4.0 "Local merge and recovery"
 **Domain:** Version control (Jujutsu subcommand host on SliceFS storage)
 **Researched:** 2027-01-01
-**Confidence:** MEDIUM. Source facts are strong. No researcher built or ran anything.
+**Confidence:** MEDIUM. Source facts are strong. No researcher built or ran anything; five merge cases were run later on upstream Jujutsu (see "Verified by a run").
 
 ## Executive Summary
 
@@ -91,6 +91,20 @@ These are facts about code or packages, not about runtime results.
 - New files over 1 MiB are not tracked by default.
 - No shell test runs `rebase`, `duplicate`, `revert`, `resolve`, `undo` or `op restore`.
 - License notices: 12 crates have an empty list in v0.2.0 and v0.3.0. Nine are SliceFS crates whose licenses ship once under `third-party/slicefs`. The real gap is three: `ratatui-termina`, `vtparse`, `wezterm-input-types`.
+
+### Verified by a run (upstream Jujutsu only)
+
+Run on 2027-01-01 with the official Jujutsu 0.48.0 macOS release (commit `7c41378f`, the pinned version), synthetic files, default settings and Jujutsu's own Git-backed store. SliceVCS itself was not run, so repeat these on `SliceBackend`.
+
+| Case | Result |
+|---|---|
+| Both sides edit separate parts of a binary file with NUL bytes | No conflict; the result contains both edits |
+| A renames `x` to `y`, B deletes `x` | No conflict; `y` stays |
+| A renames `x` to `y`, B renames `x` to `z` | No conflict; both `y` and `z` exist |
+| A renames `x` to `y`, B edits `x` | Conflict |
+| `describe` on a bookmarked commit, no remotes | Rewritten with no refusal; the bookmark moves |
+
+This answers open runs 1 and 2 for upstream Jujutsu, except directory moves.
 
 ### Needs a run
 
