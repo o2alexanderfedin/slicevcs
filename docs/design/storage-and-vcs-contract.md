@@ -37,8 +37,9 @@ staged edits ([staging design](writable-projection-staging.md)).
   copy second. If the second step stops or fails, the operation stays and the
   workspace is stale
   ([result](contract-linux-results.md#interrupted-rebase)).
-- **Today**: selecting another commit while a projection has staged edits is
-  refused (read in the code, not tested).
+- **Today**: the code has a guard that refuses to select another commit while a
+  projection has staged edits (read in the code, not tested). It did not stop
+  `workspace update-stale`: see step 2 below.
 
 ### After an interrupted rebase
 
@@ -170,9 +171,10 @@ loss.
 General rule: there is no automatic upgrade. An unknown version is refused and
 left unchanged. A new version needs a written failure, migration and rollback
 rule first. Known exceptions today: an unknown publication receipt name, an
-extra field in two mirror projection modes, and a plain tree file with another
-first byte are not refused (see the table). An extra field in a receipt or in
-the import manifest is also accepted (read in the code, not tested).
+extra field in two mirror projection modes are ignored, and a plain tree file
+with another first byte is read without a check of its content hash (see the
+table). An extra field in a receipt or in the import manifest is also accepted
+(read in the code, not tested).
 
 The Failure column is what the code does today. **The Migration and Rollback
 columns are proposed text that still needs the user's confirmation.** "The
