@@ -5,16 +5,16 @@ milestone_name: Local merge and recovery
 current_phase: 01
 current_phase_name: Contract
 status: executing
-stopped_at: "PR #102 open; Phase 6 still needs one real packaging run on the Linux runner"
-last_updated: "2027-01-01T15:25:36.528Z"
+stopped_at: Completed 01-01-PLAN.md
+last_updated: "2027-01-01T15:42:57.045Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 01 execution started
-state_head: 9d2e893a317d11abd7997f2656c264ec0157cdca
+state_head: f089ba073948357818ed067f941b5fefadb719aa
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 0
+  completed_plans: 1
 ---
 
 # Project State
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 01 (Contract) — EXECUTING
-Plan: 1 of 7
-Status: Executing Phase 01
+Plan: 2 of 7
+Status: Ready to execute
 Last activity: 2027-01-01 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -51,6 +51,12 @@ Progress: [░░░░░░░░░░] 0%
 **Recent Trend:**
 - No plans completed yet
 
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 01 P01 | 11 min | 2 tasks | 6 files |
+
 ## Accumulated Context
 
 ### Decisions
@@ -63,6 +69,8 @@ Recent decisions affecting current work:
 - [Phase 3]: Projected workspaces show conflict markers; Phase 1 must show this is practical
 - [Phase 4]: Local rewrites are allowed with a warning; publishing and mirroring are guarded
 - [Roadmap]: IGNR-01 is an entry gate of Phase 3, with no plans here (PR #90, another session)
+- [Phase 01]: Contract scripts observe and fail only on setup errors; tests/contract_expected.txt pins the RESULT lines
+- [Phase 01]: Observed: new A B in a projection exits 255, publishes the operation, and leaves the workspace stale while it serves the old tree
 
 ### Pending Todos
 
@@ -87,6 +95,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01 13:31 UTC
-Stopped at: PR #102 open; Phase 6 still needs one real packaging run on the Linux runner
+Last session: 2027-01-01T15:42:56.954Z
+Stopped at: Completed 01-01-PLAN.md
 Resume file: None
