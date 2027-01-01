@@ -72,6 +72,15 @@ class CollectTest(unittest.TestCase):
         [entry] = self.collect(self.crate(files={"TERMS": "text\n"}, license_file="TERMS"))
         self.assertEqual(entry["notices"], ["TERMS"])
 
+    def test_accepts_a_declared_license_outside_the_crate(self):
+        base = self.tmp / "work" / "crates" / "demo"
+        package = self.crate(base=base, source=None, license_file="../../LICENSE")
+        self.refuse("demo 1.0.0", package)
+        (self.out / "demo-1.0.0").rmdir()
+        (self.tmp / "work" / "LICENSE").write_text("text\n")
+        [entry] = self.collect(package)
+        self.assertEqual(entry["notices"], ["LICENSE"])
+
     def test_reports_every_gap_at_once(self):
         self.refuse("(?s)one 1.0.0.*two 1.0.0", self.crate("one"), self.crate("two"))
 
