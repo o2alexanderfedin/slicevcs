@@ -46,6 +46,9 @@ root.mkdir()
 shutil.copy2(a.binary, root / "slicevcs")
 for path in ("README.md", "LICENSE-MIT", "LICENSE-APACHE"):
     shutil.copyfile(path, root / path)
+# The foreground worker supervisor is a runtime entry point, not a build dependency.
+(root / "scripts").mkdir()
+shutil.copy2("scripts/mirror-supervise.py", root / "scripts/mirror-supervise.py")
 release_notes = pathlib.Path("docs/releases") / ("v" + a.version + ".md")
 if not release_notes.is_file():
     raise SystemExit("versioned release notes missing")
