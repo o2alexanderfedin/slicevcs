@@ -66,7 +66,7 @@ None yet.
 
 ### Blockers/Concerns
 
-- [Phase 1] Real FUSE runs need the approved isolated Linux runner.
+- [All phases] GitHub-hosted Ubuntu 24.04 is the approved runner for v0.4.0 (user, 2027-01-01). Logs are public: synthetic data only.
 - [Phase 1] Decision point: if conflict markers in projected workspaces are impractical, return to the user before MERG-06 or MERG-07 changes.
 - [Phase 3] Entry gate: PR #90 (open draft on 2027-01-01) must be merged into `develop`. Without it Phases 3, 4 and 5 cannot start. Phases 1, 2 and 6 are not affected.
 - [Phase 3] To confirm with the user: rename detection covers exact content only, so a rename with an edit against a delete gives no conflict. MERG-02 and MERG-03 do not state this limit.
