@@ -1,4 +1,6 @@
 name: Native workspace ignore
+# Exact optimized binary and real kernel FUSE, on disposable standard public
+# GitHub-hosted Ubuntu machines. No secrets, private runner or publication.
 on:
   pull_request:
     branches: [develop]
@@ -9,54 +11,165 @@ on:
       - 'crates/slicevcs-cli/src/native_ignore_tests.rs'
       - 'patches/jj-native-ignore.patch'
       - 'scripts/bootstrap.sh'
-      - 'tests/bootstrap.sh'
-      - 'tests/native_ignore.sh'
+      - 'scripts/ci/native-ignore-hosted-fixtures.sh'
+      - 'scripts/release/verify-mounted.sh'
+      - 'scripts/mirror-supervise.py'
+      - 'tests/**'
       - '.github/workflows/native-ignore.yml'
       - 'Cargo.lock'
+      - 'crates/slicevcs-cli/Cargo.toml'
 permissions:
   contents: read
 concurrency:
   group: native-ignore-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+defaults:
+  run:
+    shell: bash
+    working-directory: slicevcs
 jobs:
-  native-ignore:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+  build:
+    name: Native ignore optimized build and unit tests
+    if: github.repository == 'o2alexanderfedin/slicevcs' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    env:
-      CARGO_BUILD_JOBS: '2'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: slicevcs
           persist-credentials: false
-      - name: Native prerequisites
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make
-      - name: Verify deterministic dependency and build exact sources
-        working-directory: slicevcs
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+      - &packages
+        name: Verify exact hosted environment and install prerequisites
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          bash tests/bootstrap.sh
-          bash scripts/bootstrap.sh --test
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends fuse3 libfuse3-dev pkg-config clang make openssh-server openssl gcc libc6-dev time file util-linux procps
+      - name: Fresh deterministic bootstrap, optimized binary and all Rust tests
+        run: |
+          set -euo pipefail
+          test ! -e ../jj; test ! -e ../slicefs
+          mkdir ../build-logs
+          bash tests/bootstrap.sh 2>&1 | tee ../build-logs/bootstrap-offline.log
+          grep -qx BOOTSTRAP_OFFLINE_PASS ../build-logs/bootstrap-offline.log
+          bash scripts/bootstrap.sh --release 2>&1 | tee ../build-logs/build.log
           test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
-          test "$(git -C ../jj rev-parse HEAD^{tree})" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
           test -z "$(git -C ../jj status --porcelain)"
-          cargo build --locked -p slicevcs
-      - name: Real native CLI snapshots and explicit staging
-        working-directory: slicevcs
+          test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
+          test -z "$(git -C ../slicefs status --porcelain)"
+          cargo test --locked --release -p slicevcs -- --test-threads=8 2>&1 | tee ../build-logs/unit.log
+          # The full pinned #87+#91 suite currently has at least 18 library
+          # and 42 binary tests. Allow additions, never a quiet skipped test.
+          python3 -c 'import re,sys; s=open(sys.argv[1]).read(); rows=[tuple(map(int,x)) for x in re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",s)]; assert len(rows)>=2 and all(not f and not i for _,f,i in rows); assert sum(n>=18 for n,_,_ in rows)>=2 and any(n>=42 for n,_,_ in rows),rows' ../build-logs/unit.log
+          cargo test --locked --offline --release -p slicevcs --lib guarded_refs::durable::tests::cross_process_race_recovery_tombstone_and_crash_boundaries -- --nocapture --test-threads=1 2>&1 | tee ../build-logs/durable-proposal.log
+          grep -q DURABLE_SIGNED_PROPOSAL_PASS ../build-logs/durable-proposal.log
+          mkdir ../out
+          cp target/release/slicevcs ../out/
+          (cd ../out && sha256sum slicevcs > slicevcs.sha256)
+          {
+            printf 'source_commit=%s\n' "$(git rev-parse HEAD)"
+            printf 'source_tree=%s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'cargo_lock_blob=%s\n' "$(git hash-object Cargo.lock)"
+            printf 'jj_commit=%s\n' "$(git -C ../jj rev-parse HEAD)"
+            printf 'jj_tree=%s\n' "$(git -C ../jj rev-parse 'HEAD^{tree}')"
+            printf 'slicefs_commit=%s\n' "$(git -C ../slicefs rev-parse HEAD)"
+          } > ../out/provenance.txt
+          cat ../out/provenance.txt ../out/slicevcs.sha256
+          rustc --version --verbose | tee ../build-logs/rustc.log
+          test -z "$(git status --porcelain -- . ':!target')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-ignore-optimized-binary
+          path: out/
+          if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ignore-build-logs
+          path: build-logs/
+          if-no-files-found: error
+
+  native-ignore:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *packages
+      - &binary
+        uses: actions/download-artifact@v4
+        with:
+          name: native-ignore-optimized-binary
+          path: bin/
+      - &prepare
+        name: Verify optimized binary provenance and isolate hosted VM
         run: |
           set -euo pipefail
-          export BIN="$PWD/target/debug/slicevcs"
-          export WORKROOT="$RUNNER_TEMP/slicevcs-native-ignore"
-          mkdir -p "$WORKROOT"
-          "$BIN" --version
-          for packed in 0 1; do
-            PACKED_TREES="$packed" REQUIRE_FUSE=0 bash tests/native_ignore.sh
-          done
-          echo "Actual writable FUSE qualification remains a separate capable-runner gate."
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          grep -Fxq "source_commit=$(git rev-parse HEAD)" ../bin/provenance.txt
+          grep -Fxq "source_tree=$(git rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
+          grep -Fxq "cargo_lock_blob=$(git hash-object Cargo.lock)" ../bin/provenance.txt
+          grep -Fxq 'jj_commit=68d933c3a5c0ebaa6472ac73f23831ad6964f27b' ../bin/provenance.txt
+          grep -Fxq 'jj_tree=62c00ee1432232e4474be5016029d5e112c6e74e' ../bin/provenance.txt
+          grep -Fxq 'slicefs_commit=b09850e4621a3a94cf9fba5961dbd458a0e74359' ../bin/provenance.txt
+          (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs && ./slicevcs --version)
+          # Same isolated, disposable Ubuntu VM operations proven by #104.
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+          test ! -S /var/run/docker.sock; test ! -S /run/docker.sock
+          test -c /dev/fuse; ls -l /dev/fuse
+          test ! -e /Users
+          mkdir ../work
+          {
+            echo "BIN=$(realpath ../bin/slicevcs)"
+            echo "TESTS=$PWD/tests"
+            echo "WORKROOT=$(realpath ../work)"
+          } >> "$GITHUB_ENV"
+      - name: Mounted native ignore and all prior product gates
+        run: bash scripts/ci/native-ignore-hosted-fixtures.sh mounted
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ignore-mounted-logs
+          path: |
+            work/logs/
+            work/foundation/logs/
+            work/native-ignore-*/native-ignore-*/fuse.log
+          if-no-files-found: error
+
+  mirror-optimized:
+    name: Optimized mirror and supervisor (packed ${{ matrix.packed }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        packed: ['0', '1']
+    env:
+      PACKED_TREES: ${{ matrix.packed }}
+    steps:
+      - *checkout
+      - *packages
+      - *binary
+      - *prepare
+      - name: All existing mirror and scoped transport gates
+        run: bash scripts/ci/native-ignore-hosted-fixtures.sh mirror
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-ignore-optimized-mirror-${{ matrix.packed }}-logs
+          path: work/logs/
+          if-no-files-found: error
