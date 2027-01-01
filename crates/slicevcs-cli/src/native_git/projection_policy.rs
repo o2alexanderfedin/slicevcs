@@ -70,4 +70,25 @@ mod tests{
         assert_ne!(Projection::Full.fingerprint(),Projection::Gitignore.fingerprint());
         assert_ne!(legacy.fingerprint(),Projection::Gitignore.fingerprint());
     }
+    #[test]
+    fn refuses_unknown_mirror_projection_mode(){
+        let parse=|text:&str|serde_json::from_str::<Projection>(text);
+        assert!(parse(r#"{"mode":"full"}"#).is_ok());
+        let error=parse(r#"{"mode":"future"}"#).unwrap_err().to_string();
+        assert!(error.contains("unknown variant `future`"),"{error}");
+        let filter=r#""filter":{"includes":["src"],"excludes":[],"max_file_bytes":128,"keep_messages":false}"#;
+        assert!(parse(&format!(r#"{{"mode":"source",{filter}}}"#)).unwrap().retired());
+        let error=parse(&format!(r#"{{"mode":"source",{filter},"future":1}}"#)).unwrap_err().to_string();
+        assert!(error.contains("unknown field `future`"),"{error}");
+    }
+    #[test]
+    fn extra_projection_field_is_ignored_today(){
+        // serde skips an extra field next to a mode that has no fields, also with
+        // deny_unknown_fields. The next write does not keep the field.
+        for (name,mode) in [("full",Projection::Full),("gitignore",Projection::Gitignore)]{
+            let read:Projection=serde_json::from_str(&format!(r#"{{"mode":"{name}","future":1}}"#)).unwrap();
+            assert_eq!(read,mode);
+            assert_eq!(serde_json::to_string(&read).unwrap(),format!(r#"{{"mode":"{name}"}}"#));
+        }
+    }
 }

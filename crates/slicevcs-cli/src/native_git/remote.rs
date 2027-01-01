@@ -759,4 +759,38 @@ mod tests{
         assert!(parse_ref(line.as_bytes(),"refs/heads/other").is_err());
         assert!(parse_ref(format!("{line}{line}").as_bytes(),"refs/heads/main").is_err());
     }
+    #[test]
+    fn refuses_unknown_remote_policy_schema(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(REMOTE_POLICY);
+        let mut p=RemotePolicy::default();
+        durable_json(&path,&p).unwrap();assert!(load_remote(temp.path()).is_ok());
+        p.schema=2;durable_json(&path,&p).unwrap();let before=fs::read(&path).unwrap();
+        let error=load_remote(temp.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid remote mirror policy"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_remote_journal_schema(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(REMOTE_JOURNAL);
+        let mut j=Journal::default();
+        durable_json(&path,&j).unwrap();assert!(journal_at(temp.path()).is_ok());
+        j.schema=2;durable_json(&path,&j).unwrap();let before=fs::read(&path).unwrap();
+        let error=journal_at(temp.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid remote receipt journal"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_transport_scratch(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(OWNER);
+        let binding=root_binding(temp.path()).unwrap();
+        durable_json(&path,&binding).unwrap();assert!(own_marker(temp.path(),&binding).is_ok());
+        let mut other=binding.clone();other.inode=other.inode.map(|n|n.wrapping_add(1));
+        let mut extra=serde_json::to_value(&binding).unwrap();extra["schema"]=serde_json::json!(2);
+        for (value,text) in [(serde_json::to_value(&other).unwrap(),"unknown transport scratch"),(extra,"unknown field `schema`")]{
+            durable_json(&path,&value).unwrap();let before=fs::read(&path).unwrap();
+            let error=own_marker(temp.path(),&binding).unwrap_err().to_string();
+            assert!(error.contains(text),"{error}");
+            assert_eq!(fs::read(&path).unwrap(),before);
+        }
+    }
 }
