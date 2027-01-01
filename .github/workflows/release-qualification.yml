@@ -1,0 +1,237 @@
+name: Release qualification
+# Builds and tests the exact head commit of a release or hotfix pull request
+# on disposable GitHub-hosted machines. It does not publish anything.
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-qualification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: '0'
+defaults:
+  run:
+    shell: bash
+    working-directory: slicevcs
+jobs:
+  build:
+    name: Locked release build
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: slicevcs
+          persist-credentials: false
+      - &packages
+        name: System packages
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends fuse3 libfuse3-dev pkg-config clang make openssh-server openssl
+      - name: Fresh bootstrap and build
+        run: |
+          bash tests/bootstrap.sh
+          bash scripts/bootstrap.sh --release
+          mkdir ../out
+          cargo metadata --locked --format-version 1 > ../out/metadata.json
+          cp target/release/slicevcs ../out/
+          (cd ../out && sha256sum slicevcs | tee slicevcs.sha256)
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary
+          path: out/
+          if-no-files-found: error
+
+  unit:
+    name: Rust tests
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *packages
+      - name: All tests, release mode, serial harness (#91)
+        env:
+          RUST_TEST_THREADS: '1'
+        run: bash scripts/bootstrap.sh --release --test
+
+  mounted:
+    name: Mounted release gate
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *packages
+      - &binary
+        uses: actions/download-artifact@v4
+        with:
+          name: binary
+          path: bin/
+      - &prepare
+        name: Check the binary and remove Docker access
+        run: |
+          (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs && ./slicevcs --version)
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+          ls -l /dev/fuse
+          mkdir ../work
+          {
+            echo "BIN=$(realpath ../bin/slicevcs)"
+            echo "TESTS=$PWD/tests"
+            echo "WORKROOT=$(realpath ../work)"
+          } >> "$GITHUB_ENV"
+      - run: bash scripts/release/verify-mounted.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: log-mounted
+          path: work/logs/
+          if-no-files-found: error
+
+  regression:
+    name: Mounted regression tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *packages
+      - *binary
+      - *prepare
+      - name: Run every test and report all failures
+        run: |
+          base=$WORKROOT; mkdir "$base/logs"; failed=()
+          check() { # <name> <success marker> <command...>
+            local name=$1 marker=$2 rc=0; shift 2
+            export WORKROOT="$base/$name"; mkdir "$WORKROOT"
+            echo "::group::$name"
+            timeout -k 10 600 "$@" 2>&1 | tee "$base/logs/$name.log" || rc=$?
+            echo "::endgroup::"
+            if [[ $rc == 0 ]] && grep -q "$marker" "$base/logs/$name.log"; then
+              echo "ok      $name"
+            else
+              echo "FAILED  $name (exit $rc)"; failed+=("$name")
+            fi
+          }
+          fixed() { bash "$TESTS/smoke.sh" && bash "$TESTS/fixed_revision_mount.sh"; }
+          export -f fixed
+          check fixed-revision FIXED_REVISION_FUSE_PASS bash -c fixed
+          check tranche3 PRODUCT_TRANCHE3_FUSE_PASS bash "$TESTS/product_tranche3.sh"
+          check integration PRODUCT_INTEGRATION_PASS bash "$TESTS/product_integration.sh"
+          check refs REF_PUBLICATION_PASS bash "$TESTS/ref_publication.sh"
+          check retention RETENTION_INVENTORY_PASS bash "$TESTS/retention_inventory.sh"
+          check metadata METADATA_DIFF_PASS bash "$TESTS/metadata_diff.sh"
+          for packed in 0 1; do
+            export PACKED_TREES=$packed
+            check "import-$packed" GIT_FIXTURE_FUSE_PASS bash "$TESTS/git_import_fixture.sh"
+            check "writable-$packed" WRITABLE_OVERLAY_READONLY_FUSE_PASS env REQUIRE_FUSE=1 bash "$TESTS/writable_projection.sh"
+          done
+          unset PACKED_TREES
+          # Root is needed for the private network namespace of this test.
+          check replay WHOLE_WORKSPACE_REPLAY_PASS sudo --preserve-env=BIN,WORKROOT bash "$TESTS/whole_workspace_replay.sh"
+          printf 'Failed: %s\n' "${failed[@]:-none}"
+          [[ ${#failed[@]} == 0 ]]
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-regression
+          path: work/logs/
+
+  mirror:
+    name: Mirror command line (packed trees ${{ matrix.packed }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        packed: ['0', '1']
+    env:
+      PACKED_TREES: ${{ matrix.packed }}
+    steps:
+      - *checkout
+      - *packages
+      - *binary
+      - *prepare
+      - run: |
+          mkdir ../logs
+          {
+            for name in git_export_roundtrip git_native_mirror git_mirror_observer git_mirror_pin git_mirror_worker git_mirror_source git_mirror_remote; do
+              bash "$TESTS/$name.sh"
+            done
+            if [[ $PACKED_TREES == 0 ]]; then
+              bash "$TESTS/git_mirror_network.sh"
+              SUPERVISOR="$PWD/scripts/mirror-supervise.py" bash "$TESTS/git_mirror_supervisor.sh"
+            fi
+          } 2>&1 | tee "../logs/mirror-$PACKED_TREES.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: log-mirror-${{ matrix.packed }}
+          path: logs/
+
+  package:
+    name: Package and verify
+    needs: [build, unit, mounted, regression, mirror]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *binary
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: log-*
+          path: logs/
+          merge-multiple: true
+      - name: Package
+        run: |
+          (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs)
+          bash scripts/bootstrap.sh --prepare-only
+          cargo metadata --locked --format-version 1 > ../metadata.json
+          # This job runs only when all test jobs passed.
+          {
+            cat ../logs/{history,format,projection}.log
+            echo RELEASE_PACKAGE_RUNTIME_PASS
+            cat ../logs/mirror-{0,1}.log
+            echo RELEASE_MIRROR_CLI_PASS
+          } > ../release-gate.log
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/slicevcs-cli/Cargo.toml", "rb"))["package"]["version"])')
+          python3 scripts/release/package.py --version "$version" --commit "$HEAD_SHA" \
+            --binary ../bin/slicevcs --metadata ../metadata.json --output ../package \
+            --test-log ../logs/projection.log --release-gate-log ../release-gate.log
+          test -z "$(git status --porcelain)"
+      - name: Verify the archive
+        run: |
+          cd ../package && sha256sum -c SHA256SUMS
+          mkdir ../unpacked && tar -xzf ./*.tar.gz -C ../unpacked
+          cd ../unpacked/*/
+          cmp slicevcs ../../bin/slicevcs && ./slicevcs --version
+          python3 - <<'PY'
+          import json, pathlib
+          root = pathlib.Path("third-party")
+          packages = json.loads((root / "DEPENDENCIES.json").read_text())
+          for p in packages:
+              if p.get("covered_by"):
+                  files = list((root / p["covered_by"]).iterdir())
+              else:
+                  files = [root / f"{p['name']}-{p['version']}".replace("+", "_") / n for n in p["notices"]]
+              assert files and all(f.read_bytes().strip() for f in files), p
+          print("LICENSES_PASS", len(packages), "packages")
+          PY
+          cat BUILD-INFO.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-package
+          path: |
+            package/*.tar.gz
+            package/SHA256SUMS
+            package/BUILD-INFO.json
+            release-gate.log
+          if-no-files-found: error
