@@ -1,29 +1,35 @@
-# SliceVCS 0.1.0 pre-alpha release gate
+# SliceVCS pre-alpha release gates
 
-The first release targets Linux x86-64 GNU. It is an early development
-release, not a stable VCS or production filesystem.
+Linux x86-64 GNU only. Release qualification is performed in a trusted,
+isolated runner repository, not by exposing a personal self-hosted runner to
+untrusted public pull-request code.
 
-1. Qualify and merge the product foundation and isolated experiment in develop.
-2. Commit the actual resolved Cargo.lock and verify pinned dependency revisions.
-3. Create release/0.1.0 from qualified develop, validate the GitFlow route
-   and merge to main. No unverified functional code may be promoted.
-4. Build the exact main commit with `cargo build --locked --release -p slicevcs`,
-   run locked release-mode unit tests and actual read-only Linux FUSE integration
-   checks (`scripts/release/verify-mounted.sh`) in the trusted isolated
-   self-hosted environment. The public repository does not run untrusted
-   pull-request code on a personal runner. Release qualification is orchestrated
-   separately by the maintainers in a trusted runner repository; no credentials
-   or infrastructure logs are published here.
-5. Run `cargo metadata --locked --format-version 1` and the packaging
-   script `scripts/release/package.py` with the exact source commit,
-   qualified binary, metadata, and FUSE_PASS log. The archive includes
-   licenses, exact dependency inventory/notice files and build information;
-   verify the SHA-256 and review license obligations before distribution.
-6. Publish the actual verified candidate as GitHub prerelease v0.1.0 with
-   matching commit and assets; do not overwrite a version or publish an
-   empty/source-only release as a qualified binary. Backmerge main to develop.
+1. Qualify and merge product changes into develop. Create release/vX.Y.Z from
+   an exact verified develop commit, update the package manifest and Cargo.lock
+   consistently and write versioned release notes. Keep unmerged features out.
+2. Pin exact source revision and dependency revisions, bootstrap fresh, verify
+   the lockfile and run `cargo build --locked --release -p slicevcs`,
+   all locked release-mode unit tests (explicit serial harness for v0.3.0 due to [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91); do not skip tests or omit real concurrent-process fixtures), and actual Linux FUSE/runtime qualification
+   in the trusted isolated runner. Keep all historical regression gates.
+3. For releases containing the native Git mirror, additionally run actual CLI
+   mirror fixtures with that optimized binary in both tree layouts, including
+   scoped remote/loopback and supervisor. For v0.3.0, the explicit
+   GitHub/Dispatcher pilot is a separate required check. Do not claim a fixture
+   is the external pilot or bypass a failed/incomplete gate.
+4. Run `cargo metadata --locked --format-version 1` and
+   `scripts/release/package.py` with the exact qualified source commit,
+   executable, metadata, real FUSE test log and successful runtime gate log.
+   Verify the archive checksum, extracted executable hash and version, included
+   release notes, supervisor script, dependency inventory, licenses and BUILD-INFO provenance.
+5. Review qualification and verify the release PR GitFlow route. Only merge
+   to main after the exact candidate passes; verify the resulting main tree
+   exactly matches that qualified candidate. Do not fabricate build provenance:
+   BUILD-INFO records the actual compilation commit and tree, which need not
+   be the later GitFlow merge commit.
+6. Publish the verified candidate as a GitHub prerelease with a tag pointing
+   to that matching main commit and all three package assets. Never overwrite
+   a version or publish an empty/source-only release as a qualified binary.
+   Verify published tag/assets and backmerge main to develop.
 
-The previous private-repository release-dispatch workflow is intentionally
-not active in this public repository. The same test and packaging scripts are
-used by the trusted release runner rather than opening a personal self-hosted
-runner to public repository jobs.
+See the versioned notes under [releases](releases/) for actual evidence and
+limitations. Credentials and private infrastructure logs stay private.
