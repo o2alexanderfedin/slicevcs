@@ -9,7 +9,7 @@ untrusted public pull-request code.
    consistently and write versioned release notes. Keep unmerged features out.
 2. Pin exact source revision and dependency revisions, bootstrap fresh, verify
    the lockfile and run `cargo build --locked --release -p slicevcs`,
-   locked release-mode unit tests, and actual Linux FUSE/runtime qualification
+   all locked release-mode unit tests (explicit serial harness for v0.3.0 due to [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91); do not skip tests or omit real concurrent-process fixtures), and actual Linux FUSE/runtime qualification
    in the trusted isolated runner. Keep all historical regression gates.
 3. For releases containing the native Git mirror, additionally run actual CLI
    mirror fixtures with that optimized binary in both tree layouts, including
@@ -20,7 +20,7 @@ untrusted public pull-request code.
    `scripts/release/package.py` with the exact qualified source commit,
    executable, metadata, real FUSE test log and successful runtime gate log.
    Verify the archive checksum, extracted executable hash and version, included
-   release notes, dependency inventory, licenses and BUILD-INFO provenance.
+   release notes, supervisor script, dependency inventory, licenses and BUILD-INFO provenance.
 5. Review qualification and verify the release PR GitFlow route. Only merge
    to main after the exact candidate passes; verify the resulting main tree
    exactly matches that qualified candidate. Do not fabricate build provenance:
