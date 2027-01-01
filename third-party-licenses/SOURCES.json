@@ -1,0 +1,23 @@
+{
+  "ratatui-termina 0.1.0": {
+    "file": "ratatui-termina-0.1.0/LICENSE",
+    "repository": "https://github.com/ratatui/ratatui",
+    "commit": "e665c36cb14752a61cd777fbd06dbef8474f2add",
+    "path": "LICENSE",
+    "sha256": "50eb43e8d742c9c61a9391e42b2184fce54dbd1893a1bb1c85b8c9ee217ab1f5"
+  },
+  "vtparse 0.6.2": {
+    "file": "vtparse-0.6.2/LICENSE.md",
+    "repository": "https://github.com/wezterm/wezterm",
+    "commit": "edeae72b5fc55c7fa4aa1d08bbefd08c5493f757",
+    "path": "LICENSE.md",
+    "sha256": "37db33bbbd7348969eda397b89a16f252d56c1ca7481b6ccaf56ccdcbab5dcca"
+  },
+  "wezterm-input-types 0.1.0": {
+    "file": "wezterm-input-types-0.1.0/LICENSE.md",
+    "repository": "https://github.com/wezterm/wezterm",
+    "commit": "d5ca5509b95edc31291ba29bd1fcbf3f0b12c92d",
+    "path": "LICENSE.md",
+    "sha256": "37db33bbbd7348969eda397b89a16f252d56c1ca7481b6ccaf56ccdcbab5dcca"
+  }
+}

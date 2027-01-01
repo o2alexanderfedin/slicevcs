@@ -14,7 +14,7 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
-**Try it:** [v0.3.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.0) offers a qualified Linux x86-64 GNU binary, adding optional native-to-Git mirroring, standard Git ignore semantics and explicitly scoped remote transport to the earlier writable FUSE, local pools and lossless imported-history export. Use disposable test data only. See the [v0.3.0 release notes](docs/releases/v0.3.0.md) for exact evidence and limitations.
+**Try it:** [v0.3.1 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.1) offers a qualified Linux x86-64 GNU binary, adding optional native-to-Git mirroring, standard Git ignore semantics and explicitly scoped remote transport to the earlier writable FUSE, local pools and lossless imported-history export. Use disposable test data only. It has the same features as v0.3.0 and adds missing third-party license texts. See the [v0.3.1](docs/releases/v0.3.1.md) and [v0.3.0](docs/releases/v0.3.0.md) release notes for exact evidence and limitations.
 
 **Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
@@ -164,7 +164,7 @@ mismatched or dirty existing checkouts.
 ```sh
 git clone https://github.com/o2alexanderfedin/slicevcs.git
 cd slicevcs
-git checkout v0.3.0  # or develop for ongoing work
+git checkout v0.3.1  # or develop for ongoing work
 ./scripts/bootstrap.sh --release
 ./scripts/bootstrap.sh --test
 ```

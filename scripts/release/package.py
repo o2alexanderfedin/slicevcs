@@ -8,7 +8,11 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+
+sys.dont_write_bytecode = True  # keep the release checkout clean
+import notices
 
 p = argparse.ArgumentParser()
 p.add_argument("--version", required=True)
@@ -65,32 +69,12 @@ for pkg in sorted(meta["packages"], key=lambda v: (v["name"], v["version"], v["i
         if pkg["version"] != a.version or pkg["license"] != "MIT OR Apache-2.0":
             raise SystemExit("package version/license mismatch")
         continue
-    base = pathlib.Path(pkg["manifest_path"]).resolve().parent
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pkg["name"]+"-"+pkg["version"])
-    package_dir = licenses / safe
-    package_dir.mkdir(exist_ok=False)
-    candidates = {f for f in base.iterdir() if f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT"))}
-    if pkg.get("license_file"):
-        candidates.add(base / pkg["license_file"])
-    # Workspace-inherited licenses can be relative to the enclosing public
-    # upstream checkout; preserve the explicitly declared license file only.
-    copied = []
-    for f in sorted(candidates):
-        if not f.is_file() or f.is_symlink() or f.stat().st_size > 2 * 1024 * 1024:
-            continue
-        if f.resolve().parent != base and f != base / (pkg.get("license_file") or "."):
-            continue
-        target = package_dir / f.name
-        if target.exists():
-            if digest(target) != digest(f):
-                raise SystemExit(f"duplicate notice filename: {safe}/{f.name}")
-            continue
-        shutil.copyfile(f, target)
-        copied.append(f.name)
-    packages.append(dict(name=pkg["name"], version=pkg["version"],
-                         license=pkg.get("license"), source=pkg.get("source"),
-                         notices=copied))
-(licenses / "DEPENDENCIES.json").write_text(json.dumps(packages, indent=2, sort_keys=True)+"\n")
+    packages.append(pkg)
+try:
+    inventory = notices.collect(packages, licenses, "third-party-licenses", "../slicefs")
+except notices.NoticeError as error:
+    raise SystemExit(str(error))
+(licenses / "DEPENDENCIES.json").write_text(json.dumps(inventory, indent=2, sort_keys=True)+"\n")
 # Explicit upstream project licenses, because workspace-inherited declarations
 # may refer to the root rather than individual packages.
 for label, files in (("jujutsu", ["../jj/LICENSE"]),
