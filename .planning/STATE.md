@@ -2,15 +2,19 @@
 gsd_state_version: "1.0"
 milestone: v0.4.0
 milestone_name: Local merge and recovery
-status: planning
-last_updated: "2027-01-01T13:31:12.000Z"
+current_phase: 01
+current_phase_name: Contract
+status: executing
+stopped_at: "PR #102 open; Phase 6 still needs one real packaging run on the Linux runner"
+last_updated: "2027-01-01T15:25:36.528Z"
 last_activity: 2027-01-01
+last_activity_desc: Phase 01 execution started
+state_head: 9d2e893a317d11abd7997f2656c264ec0157cdca
 progress:
   total_phases: 6
   completed_phases: 0
-  total_plans: 0
+  total_plans: 7
   completed_plans: 0
-  percent: 0
 ---
 
 # Project State
@@ -20,14 +24,14 @@ progress:
 See: .planning/PROJECT.md (updated 2027-01-01)
 
 **Core value:** Saved history is never silently lost or changed.
-**Current focus:** Phase 6: Licenses (runs first)
+**Current focus:** Phase 01 — Contract
 
 ## Current Position
 
-Phase: 6 of 6 (Licenses), runs first
-Plan: Done directly, without a plan file; PR #102 waits for review
-Status: In review
-Last activity: 2027-01-01 — Phase 6 implemented in PR #102
+Phase: 01 (Contract) — EXECUTING
+Plan: 1 of 7
+Status: Executing Phase 01
+Last activity: 2027-01-01 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
 
