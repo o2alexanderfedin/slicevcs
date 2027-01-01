@@ -10,7 +10,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 ### Contract (#6)
 
-- [ ] **CONT-01**: A maintainer can read test results from real Linux runs for the risky cases: conflict in a projected workspace, overlay after a rewrite, mirror after undo, and interrupted rebase
+- [x] **CONT-01**: A maintainer can read test results from real Linux runs for the risky cases: conflict in a projected workspace, overlay after a rewrite, mirror after undo, and interrupted rebase
 - [ ] **CONT-02**: A contributor gets hosted Rust tests on every pull request that changes any file under `crates/`
 - [ ] **CONT-03**: A contributor can read one decision record that defines revision, workspace, conflict, publication and durability rules, and what the file model cannot store (hard links, ACLs, full permissions, empty folders, non-UTF-8 names)
 - [ ] **CONT-04**: A contributor can run contract tests against both a fake content store and the pinned SliceFS, on store formats 1, 4, 5 and 6
@@ -104,7 +104,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| CONT-01 | Phase 1 | Pending |
+| CONT-01 | Phase 1 | Complete |
 | CONT-02 | Phase 1 | Pending |
 | CONT-03 | Phase 1 | Pending |
 | CONT-04 | Phase 1 | Pending |

@@ -5,16 +5,16 @@ milestone_name: Local merge and recovery
 current_phase: 01
 current_phase_name: Contract
 status: executing
-stopped_at: Completed 01-02-PLAN.md
-last_updated: "2027-01-01T16:00:53.571Z"
+stopped_at: Completed 01-03-PLAN.md
+last_updated: "2027-01-01T16:30:52.202Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 01 execution started
-state_head: 6c560d0cab74fa6b2d71495ef5a85ce7a386193d
+state_head: 01e2bf4b7d58fdcb5dfebc2c281f8def91e8dcd7
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 2
+  completed_plans: 3
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 01 (Contract) — EXECUTING
-Plan: 3 of 7
+Plan: 4 of 7
 Status: Ready to execute
 Last activity: 2027-01-01 — Phase 01 execution started
 
@@ -57,6 +57,7 @@ Progress: [░░░░░░░░░░] 0%
 |------|----------|-------|-------|
 | Phase 01 P01 | 11 min | 2 tasks | 6 files |
 | Phase 01 P02 | 8 min | 2 tasks | 1 files |
+| Phase 01 P03 | 22 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -73,6 +74,8 @@ Recent decisions affecting current work:
 - [Phase 01]: Contract scripts observe and fail only on setup errors; tests/contract_expected.txt pins the RESULT lines
 - [Phase 01]: Observed: new A B in a projection exits 255, publishes the operation, and leaves the workspace stale while it serves the old tree
 - [Phase 01]: Conflict markers are practical for a fixed read-only mount (run 53161787337); writable mounts and projected workspaces are not yet proven
+- [Phase 01]: Observed: every later operation stops overlay publication; staged bytes stay and can be staged again on a new overlay
+- [Phase 01]: Observed: after an interrupted rebase, update-stale moves a staged projection edit into a divergent commit; nothing is destroyed
 
 ### Pending Todos
 
@@ -97,6 +100,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T16:00:53.465Z
-Stopped at: Completed 01-02-PLAN.md
+Last session: 2027-01-01T16:30:52.099Z
+Stopped at: Completed 01-03-PLAN.md
 Resume file: None
