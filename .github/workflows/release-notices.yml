@@ -1,0 +1,21 @@
+name: Release license notices
+on:
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - 'scripts/release/**'
+      - 'third-party-licenses/**'
+      - 'tests/release_notices.py'
+      - 'Cargo.lock'
+      - '.github/workflows/release-notices.yml'
+permissions:
+  contents: read
+jobs:
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tests/release_notices.py -v

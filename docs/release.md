@@ -21,6 +21,8 @@ untrusted public pull-request code.
    executable, metadata, real FUSE test log and successful runtime gate log.
    Verify the archive checksum, extracted executable hash and version, included
    release notes, supervisor script, dependency inventory, licenses and BUILD-INFO provenance.
+   Packaging stops when a third-party crate has no license text. See
+   [third-party-licenses](../third-party-licenses/README.md).
 5. Review qualification and verify the release PR GitFlow route. Only merge
    to main after the exact candidate passes; verify the resulting main tree
    exactly matches that qualified candidate. Do not fabricate build provenance:
