@@ -516,4 +516,46 @@ mod tests {
         let alias=t.path().join("alias");std::os::unix::fs::symlink(&pool,&alias).unwrap();
         assert!(preflight(&alias,&t.path().join("a")).is_err());
     }
+    // Saves `value` over an existing metadata file and returns the saved bytes.
+    fn overwrite<T:Serialize>(path:&Path,value:&T)->Vec<u8> {
+        let bytes=serde_json::to_vec(value).unwrap();fs::write(path,&bytes).unwrap();bytes
+    }
+    #[test]
+    fn refuses_unknown_pool_marker_version() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");drop(attach(&pool,&a).unwrap());
+        drop(load(&a).unwrap());
+        let path=pool.join(MARKER);
+        let mut marker:PoolMarker=read_json(&path).unwrap();marker.version=2;
+        let before=overwrite(&path,&marker);
+        let error=load(&a).err().unwrap().to_string();
+        assert!(error.contains("unsupported pool marker"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_member_link_version() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");drop(attach(&pool,&a).unwrap());
+        drop(load(&a).unwrap());
+        let path=a.join(LINK);
+        let mut link:Link=read_json(&path).unwrap();link.version=2;
+        let before=overwrite(&path,&link);
+        let error=load(&a).err().unwrap().to_string();
+        assert!(error.contains("invalid or relocated pool member"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_member_entry() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");drop(attach(&pool,&a).unwrap());
+        drop(load(&a).unwrap());
+        let mut entry:Link=read_json(&a.join(LINK)).unwrap();
+        let path=pool.join(MEMBERS).join(&entry.repo_id);
+        // Only the pool's entry changes. The repository link stays valid.
+        entry.version=2;
+        let before=overwrite(&path,&entry);
+        let error=load(&a).err().unwrap().to_string();
+        assert!(error.contains("repository member binding mismatch"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
 }

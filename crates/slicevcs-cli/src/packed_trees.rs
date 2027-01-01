@@ -214,4 +214,23 @@ mod tests{
         assert!(PackedTrees::load(d.path()).is_err());
         assert!(a.read(&id).is_err());
     }
+    #[test]
+    fn refuses_unknown_arena_magic(){
+        let d=tempfile::tempdir().unwrap();
+        let one=tree(1);
+        let id=PackedTrees::init(d.path()).unwrap().write(&one).unwrap();
+        for (name,magic) in [(INDEX,MAGIC),(DATA,PACK_MAGIC)]{
+            let path=d.path().join(name);
+            let valid=fs::read(&path).unwrap();
+            assert_eq!(PackedTrees::load(d.path()).unwrap().read(&id).unwrap(),one);
+            // The digit before the newline: V2 becomes V3.
+            let mut unknown=valid.clone();unknown[magic.len()-2]=b'3';
+            fs::write(&path,&unknown).unwrap();
+            let error=PackedTrees::load(d.path()).err().unwrap().to_string();
+            assert!(error.contains("unknown tree arena file format"),"{name}: {error}");
+            assert_eq!(fs::read(&path).unwrap(),unknown);
+            fs::write(&path,&valid).unwrap();
+        }
+        assert!(PackedTrees::load(d.path()).is_ok());
+    }
 }
