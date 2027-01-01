@@ -12,10 +12,10 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 - [x] **CONT-01**: A maintainer can read test results from real Linux runs for the risky cases: conflict in a projected workspace, overlay after a rewrite, mirror after undo, and interrupted rebase
 - [x] **CONT-02**: A contributor gets hosted Rust tests on every pull request that changes any file under `crates/`
-- [ ] **CONT-03**: A contributor can read one decision record that defines revision, workspace, conflict, publication and durability rules, and what the file model cannot store (hard links, ACLs, full permissions, empty folders, non-UTF-8 names)
+- [x] **CONT-03**: A contributor can read one decision record that defines revision, workspace, conflict, publication and durability rules, and what the file model cannot store (hard links, ACLs, full permissions, empty folders, non-UTF-8 names)
 - [x] **CONT-04**: A contributor can run contract tests against both a fake content store and the pinned SliceFS, on store formats 1, 4, 5 and 6
-- [ ] **CONT-05**: A user who opens an unknown or incompatible store gets a clear refusal, and the store is unchanged
-- [ ] **CONT-06**: A maintainer can look up the failure, migration and rollback rule for every store and workspace state format
+- [x] **CONT-05**: A user who opens an unknown or incompatible store gets a clear refusal, and the store is unchanged
+- [x] **CONT-06**: A maintainer can look up the failure, migration and rollback rule for every store and workspace state format
 
 ### Status and diff (#4)
 
@@ -106,10 +106,10 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 |-------------|-------|--------|
 | CONT-01 | Phase 1 | Complete |
 | CONT-02 | Phase 1 | Complete |
-| CONT-03 | Phase 1 | Pending |
+| CONT-03 | Phase 1 | Complete |
 | CONT-04 | Phase 1 | Complete |
-| CONT-05 | Phase 1 | Pending |
-| CONT-06 | Phase 1 | Pending |
+| CONT-05 | Phase 1 | Complete |
+| CONT-06 | Phase 1 | Complete |
 | DIFF-01 | Phase 2 | Pending |
 | DIFF-02 | Phase 2 | Pending |
 | DIFF-03 | Phase 2 | Pending |

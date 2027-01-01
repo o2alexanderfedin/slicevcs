@@ -4,17 +4,17 @@ milestone: v0.4.0
 milestone_name: Local merge and recovery
 current_phase: 01
 current_phase_name: Contract
-status: executing
-stopped_at: Completed 01-06-PLAN.md
-last_updated: "2027-01-01T17:56:58.048Z"
+status: verifying
+stopped_at: Completed 01-07-PLAN.md
+last_updated: "2027-01-01T18:18:47.776Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 01 execution started
-state_head: d45ea6289ca23d1a0d8a76c04d00e86dc0eb8981
+state_head: ef49bf02a12ceea38fc1e74b43282e81b18abe33
 progress:
   total_phases: 6
   completed_phases: 0
   total_plans: 7
-  completed_plans: 6
+  completed_plans: 7
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 
 Phase: 01 (Contract) — EXECUTING
 Plan: 7 of 7
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2027-01-01 — Phase 01 execution started
 
 Progress: [░░░░░░░░░░] 0%
@@ -61,6 +61,7 @@ Progress: [░░░░░░░░░░] 0%
 | Phase 01 P04 | 27 min | 2 tasks | 4 files |
 | Phase 01 P05 | 12 min | 2 tasks | 10 files |
 | Phase 01 P06 | 15 min | 2 tasks | 1 files |
+| Phase 01 P07 | 11 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -82,6 +83,8 @@ Recent decisions affecting current work:
 - [Phase 01]: SliceBackend reads and writes file content only through the private Content trait; finish syncs before it returns an ID
 - [Phase 01]: An extra field next to the mirror projection modes full and gitignore is ignored and not kept; a new field there needs a new mode name or schema
 - [Phase 01]: A publication receipt with an unknown name is ignored, not refused; a new receipt name must also read v1
+- [Phase 01]: The storage and VCS contract is docs/design/storage-and-vcs-contract.md; a new saved format version needs a failure, migration and rollback rule there first
+- [Phase 01]: The Migration and Rollback text for each saved format is proposed and waits for the user check
 
 ### Pending Todos
 
@@ -106,6 +109,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T17:56:57.938Z
-Stopped at: Completed 01-06-PLAN.md
+Last session: 2027-01-01T18:18:47.712Z
+Stopped at: Completed 01-07-PLAN.md
 Resume file: None
