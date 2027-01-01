@@ -7,7 +7,7 @@ of a published binary.
 
 ## Choose the right entry point
 
-- **Try the current release:** [v0.2.0](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0).
+- **Try the current release:** [v0.3.0](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.0).
   Linux x86-64; default read-only FUSE and opt-in bounded writable FUSE. Follow the disposable repository example in
   [README](https://github.com/o2alexanderfedin/slicevcs#example-disposable-test-repository-only).
 - **Evaluate the architecture:** see [the architecture](architecture.md) and
@@ -17,7 +17,7 @@ of a published binary.
   dependencies and [contribution guide](../CONTRIBUTING.md). Start with a
   reproducible issue or a small test fixture, not private production data.
 
-## Readiness matrix (2026-12-30)
+## Readiness matrix (2027-01-01)
 
 | Capability | Status | Evidence / remaining gate |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ of a published binary.
 | Writable FUSE, concurrent immutable pool views, durable signed proposals | Qualified v0.2.0 experimental subset | [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55) |
 | Editor-style atomic saves and conditional pooled stage publication | Qualified v0.2.0 experimental subset | [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61) |
 | Imported-history-only Git export | Qualified v0.2.0 (fresh real bare repository, exact IDs and refs) | [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) |
-| Native-to-Git export, transport, Git-speaking tools, IDE/CI integration | Planned | [#13](https://github.com/o2alexanderfedin/slicevcs/issues/13), [#12](https://github.com/o2alexanderfedin/slicevcs/issues/12); no blanket compatibility |
+| Native-to-Git mirror, scoped Git transport and exact exported Git checkout | Qualified v0.3.0 pre-alpha (local/loopback) | [Release notes](releases/v0.3.0.md), [#71](https://github.com/o2alexanderfedin/slicevcs/issues/71); real external push-triggered CI and blanket IDE compatibility remain separate gates |
 | Concurrent independent writable FUSE workspaces, remote synchronization, content and history authorization, safe destructive GC | Not production-qualified | [#35](https://github.com/o2alexanderfedin/slicevcs/issues/35), [#9](https://github.com/o2alexanderfedin/slicevcs/issues/9), [#5](https://github.com/o2alexanderfedin/slicevcs/issues/5), [#8](https://github.com/o2alexanderfedin/slicevcs/issues/8), [#14](https://github.com/o2alexanderfedin/slicevcs/issues/14), [#3](https://github.com/o2alexanderfedin/slicevcs/issues/3) |
 | One-command reproducible build / contributor onboarding | Qualified v0.2.0 | [#65](https://github.com/o2alexanderfedin/slicevcs/issues/65) |
 
@@ -57,10 +57,23 @@ Native SliceVCS does not expose a synthetic .git object database. A stock Git
 client, Git-only IDE integration, or a tool that parses .git directly is not
 automatically compatible. The Git interoperability roadmap now includes qualified exact export of
 imported history to a fresh real Git repository; deterministic new native-to-Git
-mappings, mirroring, and authenticated scoped Git transport are develop features; see the [mirror policy guide](design/source-mirror-projection.md) for standard Git-ignore behavior and future gates, not a v0.2.0 release claim.
+mappings, standard Git-ignore mirroring and explicitly authorized scoped Git transport are part of the v0.3.0 pre-alpha release. See the [release notes](releases/v0.3.0.md) and [mirror policy guide](design/source-mirror-projection.md) for the qualified local/loopback scope and future gates.
 A conventional Git client may still materialize its checkout. Native projected
 workspaces use the SliceVCS/Jujutsu interfaces; normal tools may read the mounted filesystem without knowing its VCS format;
 opt-in writable mounts support a deliberately bounded regular-file subset.
+
+### Native ignores and migration
+
+Development revisions with [#87](https://github.com/o2alexanderfedin/slicevcs/issues/87)
+use `.slicevcsignore` for automatic capture in newly created local native
+workspaces, independently of Git. Existing local workspaces remain legacy
+until explicitly migrated with `slicevcs native-ignore-enable`. Before migrating,
+stop other clients and copy deliberately chosen rules into the native file;
+without native rules, the next snapshot may include previously untracked
+artifacts. This is not a rollback or history rewrite. Older binaries cannot
+open the new working-copy type. Explicit staged edits remain explicit; see
+the [design and migration guide](design/native-ignore.md) for command examples,
+supported scope and test evidence.
 
 ## Operational and maintenance risk
 
