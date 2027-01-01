@@ -79,6 +79,29 @@ SliceVCS GC remains disabled. Authorization and per-repository reachability,
 reference publication, retention and distributed transport remain separate
 work; do not treat a trusted-host test as production isolation.
 
+### Lease final-owner release (#91)
+
+On Linux a forked child inherits open file descriptions until exec closes its
+CLOEXEC descriptors. Closing the last legitimate parent-side file by itself
+can therefore leave a transient busy lease unrelated to any active SliceVCS
+owner. The pool lease is now a private final-owner RAII guard. Backends and
+detached payload readers share that same guard by Arc; chunk-store references
+are declared before the guard so they are dropped first. Only the final guard
+explicitly unlocks; an intermediate reference drop cannot unlock another live
+reader. File close remains the fallback if explicit unlock fails, and process
+termination still relies on OS descriptor cleanup. Child processes not
+executing SliceVCS pool work must not use an inherited guard. Admission remains
+nonblocking, exclusive vs shared, and fail-closed. This does not expand the
+trust boundary, enable native GC, or promise that a crashed process has no
+transient inherited descriptor.
+
+Qualification includes a synchronized Linux fork holding its pre-exec fd
+table: a raw close-only lock is the negative control, while the final-owner
+guard allows reacquisition with that unrelated child still paused. Actual
+independent-process shared/exclusive admission, process termination recovery,
+detached-reader retention and full repeated parallel/serial harness remain
+required; no test is ignored or retried until success.
+
 ## Qualification
 
 `tests/multi_root_pool.sh` initializes two independent pooled repositories
