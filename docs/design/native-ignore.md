@@ -115,6 +115,5 @@ genuine FUSE-capable environment to exercise ignored paths through actual
 writable callbacks and commit; the ordinary hosted job intentionally
 reports that kernel test not run. `tests/bootstrap.sh` verifies isolated
 deterministic patched-source preparation, identity-independent commit
-derivation and fail-closed pin/tree checks. Hosted full Rust test harness is temporarily serial due to the measured
-unrelated subprocess / pool-lease sensitivity in [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91); no test is skipped and the independent process/concurrency fixtures remain active.
+derivation and fail-closed pin/tree checks. The final-owner pool lease fix for [#91](https://github.com/o2alexanderfedin/slicevcs/issues/91) restores the parallel full Rust test harness. The mirror workflow additionally repeats all tests 30 times at eight threads and 10 times serially; no test is skipped and the independent process/concurrency fixtures remain active. The integrated candidate must pass both hosted workflows and the separately capable-runner mounted gate.
 No public/release or production qualification is implied; maintain the explicit FUSE gate separately.

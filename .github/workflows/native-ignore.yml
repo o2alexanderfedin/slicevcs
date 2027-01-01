@@ -4,6 +4,8 @@ on:
     branches: [develop]
     paths:
       - 'crates/slicevcs-cli/src/main.rs'
+      - 'crates/slicevcs-cli/src/backend.rs'
+      - 'crates/slicevcs-cli/src/pool.rs'
       - 'crates/slicevcs-cli/src/native_ignore_tests.rs'
       - 'patches/jj-native-ignore.patch'
       - 'scripts/bootstrap.sh'
@@ -37,9 +39,6 @@ jobs:
         working-directory: slicevcs
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          # #91: unrelated child spawn can transiently inherit pool leases.
-          # Run every test assertion; dedicated process/concurrency cases remain active.
-          RUST_TEST_THREADS: '1'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"

@@ -52,15 +52,24 @@ jobs:
         working-directory: slicevcs
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          # #91: unrelated child spawn can transiently inherit pool leases.
-          # Run every test assertion; dedicated process/concurrency cases remain active.
-          RUST_TEST_THREADS: '1'
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           rustup show active-toolchain
           bash scripts/bootstrap.sh --test
           cargo build --locked -p slicevcs
+      - name: Repeated complete pool and native Rust harness (#91)
+        working-directory: slicevcs
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            echo "FULL_PARALLEL_SUITE ${attempt}/30"
+            cargo test --locked -p slicevcs --bin slicevcs -- --test-threads=8
+          done
+          for attempt in $(seq 1 10); do
+            echo "FULL_SERIAL_SUITE ${attempt}/10"
+            cargo test --locked -p slicevcs --bin slicevcs -- --test-threads=1
+          done
       - name: Independent local Git fixture
         working-directory: slicevcs
         run: |

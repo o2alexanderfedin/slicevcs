@@ -73,7 +73,25 @@ fn read_pool(path: &Path) -> io::Result<PoolMarker> {
 }
 #[derive(Clone,Copy)]
 enum Admission { Exclusive, Immutable }
-fn lease(path: &Path, admission: Admission) -> io::Result<fs::File> {
+/// Private final-owner lease. A forked child can transiently inherit a CLOEXEC
+/// descriptor before exec, so close alone does not release a Linux flock at
+/// the end of the parent's legitimate ownership. Only this final owner may
+/// explicitly unlock: callers sharing a front must use Arc<PoolLease>, never
+/// clone the raw file or release admission while a payload stream lives.
+pub(crate) struct PoolLease(fs::File);
+
+impl Drop for PoolLease {
+    fn drop(&mut self) {
+        if let Err(err) = self.0.unlock() {
+            // Drop cannot report an error to the caller. Report it best effort;
+            // the file still closes, so failed unlock cannot grant authority.
+            // A crash also falls back to OS descriptor-close semantics.
+            let _ = writeln!(io::stderr().lock(), "SliceVCS pool lease unlock failed (closing descriptor): {err}");
+        }
+    }
+}
+
+fn lease(path: &Path, admission: Admission) -> io::Result<PoolLease> {
     file(&path.join(LOCK))?;
     let f=fs::OpenOptions::new().read(true).write(true).open(path.join(LOCK))?;
     // Never queue indefinitely on another mount or command. A later retry
@@ -82,9 +100,9 @@ fn lease(path: &Path, admission: Admission) -> io::Result<fs::File> {
         Admission::Exclusive=>f.try_lock(),
         Admission::Immutable=>f.try_lock_shared(),
     }.map_err(|e| io::Error::other(format!("pool busy or lease unavailable; retry after the conflicting command exits: {e:?}")))?;
-    Ok(f)
+    Ok(PoolLease(f))
 }
-pub struct OpenPool { pub chunks: PathBuf, pub guard: fs::File }
+pub struct OpenPool { pub chunks: PathBuf, pub(crate) guard: PoolLease }
 pub fn create(path: &Path) -> io::Result<()> {
     // Existing even-empty destinations are rejected. An interrupted bootstrap
     // leaves no published marker and is not reused implicitly.
@@ -247,6 +265,204 @@ mod tests {
     fn store(root:&Path,name:&str)->PathBuf {
         let p=root.join(name).join(".jj/repo/store");fs::create_dir_all(&p).unwrap();p
     }
+    #[cfg(target_os = "linux")]
+    // Child uses only async-signal-safe libc calls after fork. It deliberately
+    // stops before exec while the parent's CLOEXEC file description is inherited.
+    struct PausedFork {
+        signal: Option<std::os::fd::OwnedFd>,
+        pid: libc::pid_t,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl PausedFork {
+        fn start() -> Self {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            let mut fds = [-1; 2];
+            assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+            let read_end = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+            let write_end = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+            let read_fd = read_end.as_raw_fd();
+            let write_fd = write_end.as_raw_fd();
+            let pid = unsafe { libc::fork() };
+            assert!(pid >= 0, "{}", io::Error::last_os_error());
+            if pid == 0 {
+                // No Rust destructors or allocation in the forked child.
+                unsafe {
+                    libc::close(write_fd);
+                    let mut byte = 0u8;
+                    while libc::read(read_fd, (&mut byte as *mut u8).cast(), 1) < 0 { /* EINTR */ }
+                    libc::close(read_fd);
+                    let argv = [c"/bin/true".as_ptr(), std::ptr::null()];
+                    let envp = [std::ptr::null::<libc::c_char>()];
+                    libc::execve(c"/bin/true".as_ptr(), argv.as_ptr(), envp.as_ptr());
+                    libc::_exit(127);
+                }
+            }
+            drop(read_end);
+            Self { signal: Some(write_end), pid }
+        }
+
+        fn release_and_wait(&mut self) -> io::Result<()> {
+            use std::os::fd::AsRawFd;
+            // Unblock by writing a byte, not relying on EOF: another concurrently
+            // forked test child might temporarily inherit our pipe writer.
+            if let Some(signal) = self.signal.take() {
+                let byte = 1u8;
+                loop {
+                    let result = unsafe { libc::write(signal.as_raw_fd(), (&byte as *const u8).cast(), 1) };
+                    if result >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { break; }
+                }
+            }
+            if self.pid == 0 {
+                return Ok(());
+            }
+            let mut status = 0;
+            loop {
+                let result = unsafe { libc::waitpid(self.pid, &mut status, 0) };
+                if result >= 0 {
+                    self.pid = 0;
+                    return if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other(format!("paused child failed: {status}")))
+                    };
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    self.pid = 0;
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for PausedFork {
+        fn drop(&mut self) {
+            // Even on a failed assertion, unblock/reap child. Since a normal
+            // path checks its exit result explicitly, cleanup is best effort.
+            let _ = self.release_and_wait();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn final_owner_unlocks_even_while_unrelated_child_has_inherited_fd() {
+        let t = tempfile::tempdir().unwrap();
+        let pool = t.path().join("pool");
+        create(&pool).unwrap();
+        let a = store(t.path(), "a");
+        drop(attach(&pool, &a).unwrap());
+
+        // Negative control: close alone cannot release an inherited open file
+        // description. Use exactly the same pool lock path as product leases.
+        let raw = fs::OpenOptions::new().read(true).write(true).open(pool.join(LOCK)).unwrap();
+        raw.try_lock().unwrap();
+        let mut child = PausedFork::start();
+        drop(raw);
+        let error = load_readonly(&a).err().expect("raw inherited FD must retain lease");
+        assert!(error.to_string().contains("WouldBlock"), "{error}");
+        child.release_and_wait().unwrap();
+        // Other test children may transiently inherit the raw negative-control
+        // descriptor as well. Positive test uses a fresh distinct pool.
+        let positive = t.path().join("positive");
+        create(&positive).unwrap();
+        let b = store(t.path(), "b");
+        drop(attach(&positive, &b).unwrap());
+        let writer = load(&b).unwrap();
+        let mut child = PausedFork::start();
+        assert!(load_readonly(&b).is_err());
+        drop(writer);
+        // This must succeed while the unrelated child is still paused.
+        let read = load_readonly(&b).unwrap();
+        assert!(load(&b).is_err());
+        let share = std::sync::Arc::new(read.guard);
+        let other_share = share.clone();
+        drop(share);
+        assert!(load(&b).is_err());
+        drop(other_share);
+        assert!(load(&b).is_ok());
+        child.release_and_wait().unwrap();
+    }
+
+    #[test]
+    fn lease_child_process() {
+        let Some(path) = std::env::var_os("SLICEVCS_POOL_LEASE_TEST_ROOT") else { return; };
+        let path = PathBuf::from(path);
+        let mode = std::env::var("SLICEVCS_POOL_LEASE_TEST_MODE").unwrap();
+        let expect_success = std::env::var("SLICEVCS_POOL_LEASE_TEST_SUCCESS").unwrap() == "1";
+        let admission = if mode == "read" { load_readonly(&path) } else { load(&path) };
+        assert_eq!(admission.is_ok(), expect_success, "{mode}");
+        if mode == "hold-writer" {
+            let _held = admission.unwrap();
+            println!("POOL_LEASE_ACQUIRED");
+            io::stdout().flush().unwrap();
+            // Parent terminates this process without running Drop.
+            let mut input = [0];
+            io::stdin().read_exact(&mut input).unwrap();
+            panic!("crash-recovery child must be terminated before reaching this line");
+        }
+    }
+
+    #[test]
+    fn independent_process_admission_and_crash_recovery() {
+        use std::process::{Command, Stdio};
+        use std::io::BufRead;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let t = tempfile::tempdir().unwrap();
+        let pool = t.path().join("pool");
+        create(&pool).unwrap();
+        let a = store(t.path(), "a");
+        let b = store(t.path(), "b");
+        drop(attach(&pool, &a).unwrap());
+        drop(attach(&pool, &b).unwrap());
+        let exe = std::env::current_exe().unwrap();
+        let command = |mode: &str, success: bool| {
+            let mut cmd = Command::new(&exe);
+            cmd.args(["--exact", "pool::tests::lease_child_process", "--nocapture"])
+                .env("SLICEVCS_POOL_LEASE_TEST_ROOT", &b)
+                .env("SLICEVCS_POOL_LEASE_TEST_MODE", mode)
+                .env("SLICEVCS_POOL_LEASE_TEST_SUCCESS", if success { "1" } else { "0" });
+            cmd
+        };
+        let child_ok = |mode, success| assert!(command(mode, success).status().unwrap().success());
+        let writer = load(&a).unwrap();
+        child_ok("read", false);
+        child_ok("write", false);
+        drop(writer);
+        let read = load_readonly(&a).unwrap();
+        child_ok("read", true);
+        child_ok("write", false);
+        drop(read);
+        child_ok("write", true);
+
+        // Wait for actual independent process admission, then simulate process
+        // crash (no Rust destructor) while it owns the exclusive pool guard.
+        let mut child = command("hold-writer", true)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in io::BufReader::new(stdout).lines() {
+                if line.unwrap_or_default() == "POOL_LEASE_ACQUIRED" {
+                    let _ = tx.send(());
+                    return;
+                }
+            }
+        });
+        let ready = rx.recv_timeout(Duration::from_secs(10)).is_ok();
+        let blocked = ready && load_readonly(&a).is_err() && load(&a).is_err();
+        let killed = child.kill();
+        let status = child.wait();
+        reader.join().unwrap();
+        assert!(ready && blocked, "child never acquired or did not hold exclusive lease");
+        killed.unwrap();
+        assert!(!status.unwrap().success());
+        assert!(load_readonly(&a).is_ok());
+        assert!(load(&a).is_ok());
+    }
+
     #[test]
     fn distinct_members_same_pool_and_busy_lease() {
         let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
