@@ -14,7 +14,7 @@ storage pool.
 > Status: **early development / pre-alpha.** Implementation and qualification are underway. Do not store irreplaceable
 > data or use SliceVCS in production yet.
 
-**Try it:** [v0.2.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0) provides a qualified Linux x86-64 GNU binary, including experimental opt-in writable FUSE, independent local pooled workspaces, full-history Git import and imported-history-only export. Use disposable test data only. See the [v0.2.0 release notes](docs/releases/v0.2.0.md) for the exact qualification, compatibility and performance boundaries.
+**Latest published release:** [v0.2.0 pre-alpha release](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.2.0) provides a qualified Linux x86-64 GNU binary, including experimental opt-in writable FUSE, independent local pooled workspaces, full-history Git import and imported-history-only export. Use disposable test data only. See the [v0.2.0 release notes](docs/releases/v0.2.0.md) for the exact qualification, compatibility and performance boundaries.
 
 **Verified:** the [full-history Git import benchmark](docs/benchmarks/full-slicefs-history.md) independently checked 5,508 commits, 677 refs and 45,598 Git objects from a frozen SliceFS mirror, including actual mounted historical revisions. Integrated qualifications [#49](https://github.com/o2alexanderfedin/slicevcs/pull/49), [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55), [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61), [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) and [#70](https://github.com/o2alexanderfedin/slicevcs/pull/70) verified local multi-root pools, mounted editing, publication, imported Git round trips and a reproducible source bootstrap. These are trusted local tests, not a remote multi-tenant guarantee.
 
@@ -176,7 +176,7 @@ require an explicit opt-in; see [writable FUSE limitations](docs/design/writable
 The Git importer and imported-history-only export are included, but existing
 Git tools cannot read the native store directly.
 
-For development builds, the optional native-to-Git mirror uses standard Git
+For v0.3.0 release-candidate and compatible development builds, the optional native-to-Git mirror uses standard Git
 ignore semantics by default. A new configured local mirror follows committed
 .gitignore rules, preserves already tracked paths (including original imported
 Git history), and can deliberately force-add arbitrary captured files:
@@ -194,8 +194,7 @@ operational scope and limitations. Mirroring is enabled by default but no
 destination is inferred. Remote push needs separate explicit authorization.
 There is no application-defined content/extension/secret filter; Git tracking
 is a deliberate user choice. The rejected legacy source-only projection
-cannot silently widen an existing mirror. These are develop features, not
-part of the v0.2.0 tag. There is no production
+cannot silently widen an existing mirror. These features are not part of the v0.2.0 tag; see the [v0.3.0 release-candidate notes](docs/releases/v0.3.0.md) for qualification status. There is no production
 remote server, encryption or GC guarantee. Data retention and garbage
 collection are distinct from cache eviction; native destructive GC and
 operation-history pruning are deliberately refused until safe reachability
