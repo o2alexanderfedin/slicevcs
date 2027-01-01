@@ -32,6 +32,9 @@ if "FUSE_PASS:" not in a.test_log.read_text():
 gate_text = a.release_gate_log.read_text()
 if "RELEASE_PACKAGE_RUNTIME_PASS" not in gate_text:
     raise SystemExit("mounted release runtime qualification missing")
+if tuple(map(int, a.version.split("-")[0].split("."))) >= (0, 3, 0):
+    if "RELEASE_MIRROR_CLI_PASS" not in gate_text.splitlines():
+        raise SystemExit("release-binary mirror CLI qualification missing")
 if not pathlib.Path("Cargo.lock").is_file():
     raise SystemExit("locked dependencies required")
 def digest(path):
