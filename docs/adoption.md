@@ -7,7 +7,7 @@ of a published binary.
 
 ## Choose the right entry point
 
-- **Try the current release:** [v0.3.0](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.0).
+- **Try the current release:** [v0.3.2](https://github.com/o2alexanderfedin/slicevcs/releases/tag/v0.3.2).
   Linux x86-64; default read-only FUSE and opt-in bounded writable FUSE. Follow the disposable repository example in
   [README](https://github.com/o2alexanderfedin/slicevcs#example-disposable-test-repository-only).
 - **Evaluate the architecture:** see [the architecture](architecture.md) and
@@ -27,7 +27,8 @@ of a published binary.
 | Writable FUSE, concurrent immutable pool views, durable signed proposals | Qualified v0.2.0 experimental subset | [#55](https://github.com/o2alexanderfedin/slicevcs/pull/55) |
 | Editor-style atomic saves and conditional pooled stage publication | Qualified v0.2.0 experimental subset | [#61](https://github.com/o2alexanderfedin/slicevcs/pull/61) |
 | Imported-history-only Git export | Qualified v0.2.0 (fresh real bare repository, exact IDs and refs) | [#69](https://github.com/o2alexanderfedin/slicevcs/pull/69) |
-| Native-to-Git mirror, scoped Git transport and exact exported Git checkout | Qualified v0.3.0 pre-alpha (local/loopback) | [Release notes](releases/v0.3.0.md), [#71](https://github.com/o2alexanderfedin/slicevcs/issues/71); real external push-triggered CI and blanket IDE compatibility remain separate gates |
+| Native-to-Git mirror, scoped Git transport and exact exported Git checkout | Qualified v0.3.0 pre-alpha (local/loopback) | [Release notes](releases/v0.3.0.md), [#71](https://github.com/o2alexanderfedin/slicevcs/issues/71); a disposable external push-triggered CI pilot is recorded in #71; ongoing managed-service and blanket IDE compatibility remain separate gates |
+| Independent native snapshot ignore policy and final-owner pool lease correction | v0.3.2 pre-alpha; exact release qualification required | [#90](https://github.com/o2alexanderfedin/slicevcs/pull/90), [#92](https://github.com/o2alexanderfedin/slicevcs/pull/92), [release notes](releases/v0.3.2.md) |
 | Concurrent independent writable FUSE workspaces, remote synchronization, content and history authorization, safe destructive GC | Not production-qualified | [#35](https://github.com/o2alexanderfedin/slicevcs/issues/35), [#9](https://github.com/o2alexanderfedin/slicevcs/issues/9), [#5](https://github.com/o2alexanderfedin/slicevcs/issues/5), [#8](https://github.com/o2alexanderfedin/slicevcs/issues/8), [#14](https://github.com/o2alexanderfedin/slicevcs/issues/14), [#3](https://github.com/o2alexanderfedin/slicevcs/issues/3) |
 | One-command reproducible build / contributor onboarding | Qualified v0.2.0 | [#65](https://github.com/o2alexanderfedin/slicevcs/issues/65) |
 
@@ -64,7 +65,7 @@ opt-in writable mounts support a deliberately bounded regular-file subset.
 
 ### Native ignores and migration
 
-Development revisions with [#87](https://github.com/o2alexanderfedin/slicevcs/issues/87)
+Starting with v0.3.2, revisions with [#87](https://github.com/o2alexanderfedin/slicevcs/issues/87)
 use `.slicevcsignore` for automatic capture in newly created local native
 workspaces, independently of Git. Existing local workspaces remain legacy
 until explicitly migrated with `slicevcs native-ignore-enable`. Before migrating,
