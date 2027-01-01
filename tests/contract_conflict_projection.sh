@@ -1,110 +1,202 @@
 #!/usr/bin/env bash
-# A projected workspace gets a conflicted commit, with a real FUSE mount.
+# A projected workspace gets a conflicted commit as its working-copy commit.
+# Two triggers, two tree modes, then each way out on a new setup. The triggers
+# are watched with a real FUSE mount.
 # This script observes: it fails when its setup fails, not because of what it sees.
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/contract.sh"
 test -c /dev/fuse
 
-repo="$WORKROOT/repo" proj="$WORKROOT/proj" mnt="$WORKROOT/mount"
-state="$proj/.jj/working_copy/projection.json"
-mkdir "$repo" "$mnt"
-cd "$repo"
-"$BIN" init-slice
-printf 'base\n' > f.txt
-"$BIN" commit -m base
-BASE=$("$BIN" log -r '@-' --no-graph -T commit_id)
-"$BIN" new "$BASE"
-printf 'left\n' > f.txt
-A=$("$BIN" log -r @ --no-graph -T commit_id)
-"$BIN" new "$BASE"
-printf 'right\n' > f.txt
-B=$("$BIN" log -r @ --no-graph -T commit_id)
-"$BIN" project-add "$proj" --name writer --writable
-cd "$proj"
-"$BIN" new "$BASE"
-
-"$BIN" project-mount "$mnt" --writable > "$WORKROOT/logs/mount.log" 2>&1 &
-mpid=$!
+mpid='' mnt='' mount_log=''
+unmount() {
+    if [[ -n $mnt ]] && mountpoint -q "$mnt"; then fusermount3 -u "$mnt" || true; fi
+    if [[ -n $mpid ]]; then
+        kill "$mpid" 2>/dev/null || true
+        wait "$mpid" || true
+    fi
+    mpid='' mnt=''
+}
 cleanup() {
     local status=$?
-    if mountpoint -q "$mnt"; then fusermount3 -u "$mnt" || true; fi
-    kill "$mpid" 2>/dev/null || true
-    wait "$mpid" || true
-    if [[ $status != 0 ]]; then observe 'mount log' cat "$WORKROOT/logs/mount.log"; fi
+    unmount
+    if [[ $status != 0 && -n $mount_log ]]; then observe 'mount log' cat "$mount_log"; fi
     exit "$status"
 }
 trap cleanup EXIT
-for _ in $(seq 1 100); do
-    if mountpoint -q "$mnt"; then break; fi
-    kill -0 "$mpid"
-    sleep 0.2
-done
-mountpoint -q "$mnt"
+mount_projection() {
+    mnt="$dir/mount" mount_log="$dir/mount.log"
+    mkdir "$mnt"
+    "$BIN" project-mount "$mnt" --writable > "$mount_log" 2>&1 &
+    mpid=$!
+    for _ in $(seq 1 100); do
+        if mountpoint -q "$mnt"; then break; fi
+        kill -0 "$mpid"
+        sleep 0.2
+    done
+    mountpoint -q "$mnt"
+}
 
-current_operation() { "$BIN" op log --ignore-working-copy --no-graph -n1 -T id; }
-state_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$state" "$1"; }
+# setup NAME MODE TRIGGER: a new repository and writable projection in a new
+# folder. Commits A and B change the same line. Leaves the shell in the
+# projection. For the "new" trigger its commit is a new one above the base; for
+# the "rebase" trigger its commit is B itself.
+setup() {
+    dir="$WORKROOT/$1"
+    repo="$dir/repo" proj="$dir/proj"
+    state="$proj/.jj/working_copy/projection.json"
+    local flags=() version=1
+    if [[ $2 == packed ]]; then
+        flags=(--packed-trees)
+        version=4
+    fi
+    mkdir -p "$repo"
+    cd "$repo"
+    "$BIN" init-slice "${flags[@]}"
+    grep -qx "version=$version" .jj/repo/store/slicevcs-format
+    printf 'base\n' > f.txt
+    "$BIN" commit -m base
+    BASE=$("$BIN" log -r '@-' --no-graph -T commit_id)
+    "$BIN" new "$BASE"
+    printf 'left\n' > f.txt
+    A=$("$BIN" log -r @ --no-graph -T commit_id)
+    "$BIN" new "$BASE"
+    printf 'right\n' > f.txt
+    B=$("$BIN" log -r @ --no-graph -T commit_id)
+    "$BIN" new "$BASE"
+    "$BIN" project-add "$proj" --name writer --writable
+    cd "$proj"
+    if [[ $3 == new ]]; then
+        "$BIN" new "$BASE"
+        start=base
+    else
+        "$BIN" edit "$B"
+        start=right
+    fi
+    [[ $("$BIN" project-read f.txt) == "$start" ]]
+    before_operation=$(current_operation)
+}
+# trigger_command TRIGGER: either a merge made in the projection, or a rebase of
+# the projection's commit made from the main workspace.
+trigger_command() {
+    if [[ $1 == new ]]; then
+        observe 'trigger: new A B in the projection' "$BIN" new "$A" "$B"
+    else
+        cd "$repo"
+        observe 'trigger: rebase of writer@ from the main workspace' "$BIN" rebase -r 'writer@' -d "$A"
+        cd "$proj"
+    fi
+}
+
+state_field() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$state" "$1"; }
 # state_result PREFIX: the saved state against the current operation.
 state_result() {
     local saved current word=other
     observe "$1: projection.json" cat "$state"
     saved=$(state_field operation)
-    observe "$1: current operation" current_operation
-    current=$observed_out
+    current=$(current_operation)
     if [[ "$saved" == "$current" ]]; then word=current
     elif [[ "$saved" == "$before_operation" ]]; then word=before_trigger
     fi
-    result "$1_state_version" "$(state_field version)"
-    result "$1_state_operation" "$word"
+    result "${1}_state_version" "$(state_field version)"
+    result "${1}_state_operation" "$word"
 }
-# read_result KEY COMMAND...: read f.txt and record which side it shows.
-read_result() {
-    local key=$1 word=none
-    shift
-    observe "$key" "$@"
-    if [[ $observed_rc == 0 ]]; then
-        case "$observed_out" in
-            base | left | right) word=$observed_out ;;
-            *) word=other ;;
-        esac
-    fi
-    result "${key}_exit" "$observed_rc"
-    result "${key}_content" "$word"
+# after_result KEY: whether status and project-read work, and what writer@ is.
+after_result() {
+    run "$1.status" "$BIN" status
+    message_result "$1.status_message"
+    content_result "$1.project_read" "$BIN" project-read f.txt
+    conflict_result "$1.head" 'writer@'
 }
-# message_result KEY: a short word for the message of the last observed command.
-message_result() {
-    local word=other
-    case "$observed_out" in
-        *'unresolved root: projection supports resolved trees only'*) word=unresolved_root ;;
-        *stale*) word=stale ;;
-        *conflict*) word=mentions_conflict ;;
+
+# The trigger, with the same readings before it as a control.
+observe_trigger() {
+    local key="$1.$2"
+    setup "$key" "$1" "$2"
+    mount_projection
+    observe "$key: mount type" findmnt -n -o FSTYPE "$mnt"
+    result "$key.before_mount_type" "${observed_out%%.*}"
+    state_result "$key.before"
+    conflict_result "$key.before_head" 'writer@'
+    [[ $observed_out == clean ]]
+    content_result "$key.before_mount_read" timeout 30 cat "$mnt/f.txt"
+    [[ $observed_out == "$start" ]]
+
+    trigger_command "$2"
+    result "$key.trigger_exit" "$observed_rc"
+    message_result "$key.trigger_message"
+    state_result "$key.after"
+    conflict_result "$key.after_head" 'writer@'
+    run "$key.status" "$BIN" status
+    message_result "$key.status_message"
+    content_result "$key.project_read" "$BIN" project-read f.txt
+    content_result "$key.mount_read" timeout 30 cat "$mnt/f.txt"
+    unmount
+}
+
+# recover MODE TRIGGER WAY: one way out, on a new setup after the trigger.
+recover() {
+    local key="$1.$2.$3"
+    setup "$key" "$1" "$2"
+    trigger_command "$2"
+    case $3 in
+        update_stale)
+            run "$key.command" "$BIN" workspace update-stale
+            message_result "$key.command_message"
+            ;;
+        undo)
+            run "$key.command" "$BIN" undo
+            message_result "$key.command_message"
+            ;;
+        undo_ignore)
+            run "$key.command" "$BIN" undo --ignore-working-copy
+            message_result "$key.command_message"
+            ;;
+        main_undo)
+            cd "$repo"
+            run "$key.command" "$BIN" undo
+            message_result "$key.command_message"
+            cd "$proj"
+            ;;
+        op_restore)
+            run "$key.command" "$BIN" op restore "$before_operation" --ignore-working-copy
+            message_result "$key.command_message"
+            ;;
+        new_ignore)
+            run "$key.command" "$BIN" new "$A" --ignore-working-copy
+            message_result "$key.command_message"
+            run "$key.update_stale" "$BIN" workspace update-stale
+            message_result "$key.update_stale_message"
+            ;;
+        abandon)
+            cd "$repo"
+            run "$key.command" "$BIN" abandon -r 'writer@'
+            message_result "$key.command_message"
+            cd "$proj"
+            run "$key.update_stale" "$BIN" workspace update-stale
+            message_result "$key.update_stale_message"
+            ;;
+        resolve)
+            cd "$repo"
+            run "$key.command" "$BIN" new 'writer@'
+            printf 'resolved\n' > f.txt
+            run "$key.squash" "$BIN" squash
+            cd "$proj"
+            run "$key.update_stale" "$BIN" workspace update-stale
+            message_result "$key.update_stale_message"
+            ;;
     esac
-    result "$1" "$word"
+    after_result "$key"
 }
 
-# The same readings before the trigger, as a control.
-observe 'mount type' findmnt -n -o FSTYPE "$mnt"
-result before_mount_type "${observed_out%%.*}"
-before_operation=$(current_operation)
-state_result before
-read_result before_project_read "$BIN" project-read f.txt
-[[ $observed_out == base ]]
-read_result before_mount_read timeout 30 cat "$mnt/f.txt"
-[[ $observed_out == base ]]
-
-# Trigger: a merge of two changes to the same line, made in the projection.
-observe 'new A B' "$BIN" new "$A" "$B"
-result new_exit "$observed_rc"
-message_result new_message
-state_result after
-observe 'head commit' "$BIN" log --ignore-working-copy -r @ --no-graph -T 'if(conflict, "conflict", "clean")'
-result after_head_exit "$observed_rc"
-case "$observed_out" in
-    conflict | clean) result after_head "$observed_out" ;;
-    *) result after_head other ;;
-esac
-observe 'status' "$BIN" status
-result status_exit "$observed_rc"
-message_result status_message
-read_result project_read "$BIN" project-read f.txt
-read_result mount_read timeout 30 cat "$mnt/f.txt"
+for mode in plain packed; do
+    for trigger in new rebase; do
+        observe_trigger "$mode" "$trigger"
+        ways=(update_stale undo undo_ignore op_restore new_ignore abandon resolve)
+        # Only a change made in the main workspace can be undone from there.
+        if [[ $trigger == rebase ]]; then ways+=(main_undo); fi
+        for way in "${ways[@]}"; do
+            recover "$mode" "$trigger" "$way"
+        done
+    done
+done
 finish conflict_projection
