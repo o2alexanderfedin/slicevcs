@@ -94,7 +94,7 @@ enum Command {
 }
 
 #[derive(clap::ValueEnum,Clone,Copy,Debug,PartialEq,Eq)]
-enum MirrorMode{Full,Source}
+enum MirrorMode{Gitignore,Full}
 #[cfg(target_os="linux")]
 #[derive(clap::Subcommand,Clone,Debug)]
 enum RemoteMirrorCommand{
@@ -116,9 +116,9 @@ enum MirrorCommand {
     Remote { #[command(subcommand)] command:RemoteMirrorCommand },
     /// Select a new local bare destination; does not sync or push.
     Configure { destination:std::path::PathBuf,#[arg(long)] bookmark:String,
-        #[arg(long,value_enum,default_value_t=MirrorMode::Full)] mode:MirrorMode,
-        #[arg(long)] include:Vec<String>,#[arg(long)] exclude:Vec<String>,
-        #[arg(long)] max_file_bytes:Option<u64>,#[arg(long)] keep_messages:bool },
+        #[arg(long,value_enum,default_value_t=MirrorMode::Gitignore)] mode:MirrorMode },
+    /// Force-add exact file paths from a not-yet-projected committed native revision.
+    Add { #[arg(short='f',long)] force:bool,#[arg(long)] commit:String,#[arg(required=true,last=true)] paths:Vec<String> },
     /// Show policy and configuration; enabled by default, unconfigured is inert.
     Status,
     /// Disable mirroring without deleting mirror history.
@@ -323,18 +323,14 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             }
             let repo_path=workspace.repo_path();
             let value=match command {
-                MirrorCommand::Configure{destination,bookmark,mode,include,exclude,max_file_bytes,keep_messages} =>{
-                    use native_git::projection_policy::{Projection,DEFAULT_SOURCE_BYTES};
-                    let projection=match mode{
-                        MirrorMode::Full=>{
-                            if !include.is_empty()||!exclude.is_empty()||max_file_bytes.is_some()||keep_messages{
-                                return Err(user_error("Source filter options require --mode source"));
-                            }
-                            Projection::Full
-                        }
-                        MirrorMode::Source=>Projection::source(include,exclude,max_file_bytes.unwrap_or(DEFAULT_SOURCE_BYTES),keep_messages).map_err(user_error)?,
-                    };
+                MirrorCommand::Configure{destination,bookmark,mode} =>{
+                    use native_git::projection_policy::Projection;
+                    let projection=match mode{MirrorMode::Full=>Projection::Full,MirrorMode::Gitignore=>Projection::Gitignore};
                     serde_json::to_value(native_git::configure(repo_path,workspace.workspace_root(),&helper.cwd().join(destination),bookmark,projection).map_err(user_error)?)
+                },
+                MirrorCommand::Add{force,commit,paths}=>{
+                    if !force{return Err(user_error("mirror add requires -f")); }
+                    serde_json::to_value(native_git::force_add(loader,repo_path,&commit,paths).await.map_err(user_error)?)
                 },
                 MirrorCommand::Status|MirrorCommand::Disable|MirrorCommand::Enable=>unreachable!(),
                 MirrorCommand::Sync=>serde_json::to_value(native_git::sync(loader,repo_path).await.map_err(user_error)?),

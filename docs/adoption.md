@@ -57,7 +57,7 @@ Native SliceVCS does not expose a synthetic .git object database. A stock Git
 client, Git-only IDE integration, or a tool that parses .git directly is not
 automatically compatible. The Git interoperability roadmap now includes qualified exact export of
 imported history to a fresh real Git repository; deterministic new native-to-Git
-mappings, mirroring, and authenticated Git transport remain future work.
+mappings, mirroring, and authenticated scoped Git transport are develop features; see the [mirror policy guide](design/source-mirror-projection.md) for standard Git-ignore behavior and future gates, not a v0.2.0 release claim.
 A conventional Git client may still materialize its checkout. Native projected
 workspaces use the SliceVCS/Jujutsu interfaces; normal tools may read the mounted filesystem without knowing its VCS format;
 opt-in writable mounts support a deliberately bounded regular-file subset.

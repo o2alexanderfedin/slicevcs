@@ -51,7 +51,7 @@ def key(*a):
 for repo in (https_repo,ssh_repo):
     run("git","init","--bare","--object-format=sha1","--template=",repo)
 git(https_repo,"config","http.receivepack","true")
-cli("init-slice");cli("mirror","configure",mirror,"--bookmark","main")
+cli("init-slice");cli("mirror","configure",mirror,"--bookmark","main","--mode","full")
 GA=publish(1,True)
 
 # Root CA + independently signed IP-SAN server leaf. No verify-off changes.

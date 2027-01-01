@@ -118,7 +118,7 @@ r=worker();assert r["state"]=="unconfigured" and not scratch.exists() and not de
 # even when its configured target has not yet been created. Legacy unbound
 # config likewise requires explicit reconfigure; enable alone cannot bind.
 uncreated=root/"uncreated-mirror"
-call("mirror","configure",str(uncreated),"--bookmark","main")
+call("mirror","configure",str(uncreated),"--bookmark","main","--mode","full")
 policy_path=pathlib.Path(".jj/repo/git-mirror-policy-v1.json")
 original_policy=json.loads(policy_path.read_text())
 copied=root/"copied";copied.mkdir()
@@ -143,7 +143,7 @@ other("commit","-m","independent")
 independent=other("log","-r","@-","--no-graph","-T","commit_id").decode()
 other("bookmark","create","main","-r",independent)
 copied_dest=root/"copied-mirror"
-cfg=json.loads(other("mirror","configure",str(copied_dest),"--bookmark","main"))
+cfg=json.loads(other("mirror","configure",str(copied_dest),"--bookmark","main","--mode","full"))
 assert cfg["state"]=="configured" and cfg["generation"]>original_policy["generation"],cfg
 assert json.loads(other("mirror","worker","--once"))["state"]=="synced"
 copied_ref=mirror_ref(copied_dest)
@@ -156,7 +156,7 @@ assert os.stat(backup).st_ino!=os.stat(copied_repo).st_ino
 assert json.loads(other("mirror","worker","--once"))["state"]=="needs_reconfigure"
 assert mirror_ref(copied_dest)==copied_ref and not uncreated.exists()
 A=publish(1,True)
-call("mirror","configure",str(dest),"--bookmark","main")
+call("mirror","configure",str(dest),"--bookmark","main","--mode","full")
 r=worker();assert r["state"]=="synced" and r["native_head"]==A,r
 GA=current(dest,1)
 assert worker()["state"]=="synced"
@@ -173,7 +173,7 @@ try:
     assert inventory(dest)==baseline and prop.poll() is None
     C=publish(3)
     call("mirror","disable")
-    call("mirror","configure",str(next_dest),"--bookmark","main")
+    call("mirror","configure",str(next_dest),"--bookmark","main","--mode","full")
     call("mirror","enable")
     assert prop.poll() is None and not next_dest.exists()
     r=finish(prop,env);assert r["state"]=="superseded",r
@@ -228,7 +228,7 @@ r=worker();assert r["state"]=="permanent" and r["failure"]["kind"]=="permanent",
 again=worker();assert again["state"]=="permanent" and again["failure"]==r["failure"],again
 assert mirror_ref(next_dest)==GD
 # Private raw stage budget checked before destination installation.
-call("mirror","configure",str(budget_dest),"--bookmark","main")
+call("mirror","configure",str(budget_dest),"--bookmark","main","--mode","full")
 r=worker("--max-stage-bytes","1")
 assert r["state"]=="permanent" and "budget" in r["failure"]["message"] and not budget_dest.exists(),r
 r=worker("--retry");assert r["state"]=="synced" and r["native_head"]==F,r
@@ -270,7 +270,7 @@ import tempfile
 if os.stat(root).st_dev!=os.stat("/dev/shm").st_dev:
     with tempfile.TemporaryDirectory(prefix="slicevcs-local-dest-",dir="/dev/shm") as td:
         cross=pathlib.Path(td)/"cross.git"
-        call("mirror","configure",str(cross),"--bookmark","main")
+        call("mirror","configure",str(cross),"--bookmark","main","--mode","full")
         r=worker();assert r["state"]=="synced" and r["native_head"]==I,r
         current(cross,9)
         print("GIT_MIRROR_WORKER_CROSS_DEVICE_PASS")
@@ -298,7 +298,7 @@ printf native > native
 "$BIN" commit -m native
 N=$("$BIN" log -r '@-' --no-graph -T commit_id)
 "$BIN" bookmark set main -r "$N"
-"$BIN" mirror configure "$base/imported-mirror" --bookmark main
+"$BIN" mirror configure "$base/imported-mirror" --bookmark main --mode full
 "$BIN" mirror worker --once | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["state"]=="synced",r'
 test "$(git --git-dir="$base/imported-mirror" rev-parse main^)" = "$A"
 test "$(git --git-dir="$base/imported-mirror" show main:native)" = native

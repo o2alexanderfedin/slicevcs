@@ -279,6 +279,7 @@ async fn current(repo:&Path)->Result<Readiness>{
     super::worker::local_object_dirs(&config.local_destination)?;
     let map:Map=read_json(&config.local_destination.join(MAP))?.ok_or_else(||invalid("missing local mirror map"))?;
     map.validate(&owner.path,&config.local_bookmark,&local.projection)?;
+    map.validate_forces(&local.forced)?;
     if map.pending.is_some()||map.published.as_ref()!=Some(&oid)||map.commits.get(&head)!=Some(&oid)||
         ref_target(&config.local_destination,&format!("refs/heads/{}",config.local_bookmark))?.as_ref()!=Some(&oid){
         return Ok(Readiness::Inert("local_pending"));

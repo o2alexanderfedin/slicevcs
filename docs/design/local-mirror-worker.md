@@ -1,6 +1,6 @@
 # Supervised local Git mirror worker (#71)
 
-This candidate is the next local-only tranche of the default-enabled mirror. It requires a deliberately configured local bare destination, selected bookmark, Linux GC-disabled native format and the qualified independent pack pin (#76). It does not spawn a daemon on each commit, install a service, pick a remote, push, store credentials, project source-only filters, or enable native GC. `mirror watch` remains observation-only; `mirror worker` is the distinct supervised effect process.
+This candidate is the next local-only tranche of the default-enabled mirror. It requires a deliberately configured local bare destination, selected bookmark, Linux GC-disabled native format and the qualified independent pack pin (#76). It does not spawn a daemon on each commit, install a service, pick a remote, push, store credentials, choose Git-ignore rules for the user, or enable native GC. `mirror watch` remains observation-only; `mirror worker` is the distinct supervised effect process.
 
 ```sh
 slicevcs mirror configure /existing/local/parent/mirror.git --bookmark main
