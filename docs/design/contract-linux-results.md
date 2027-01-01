@@ -60,11 +60,11 @@ Each way out was tried on a new setup. "Works" means that `status` and
 | From the main workspace: `undo`, then look in the projection | Not run | `undo` exit 0. Works, shows `right`. |
 
 What this means: the projection keeps serving the old tree, and `update-stale`
-and `undo` in the projection do not get it out. Two ways out worked for both triggers:
-`op restore` to the operation before the trigger, which takes the change back,
-and resolving the conflict from the main workspace, which keeps it. After a
-rebase, `undo` from the main workspace also worked. `new A` moves `@` to a new
-commit on A. After the rebase, `abandon` works but gives up the change of
+and `undo` in the projection do not get it out. Three ways out worked for both
+triggers: `op restore` to the operation before the trigger, which takes the
+change back; resolving the conflict from the main workspace, which keeps it; and
+`new A` with `update-stale`, which moves `@` to a new commit on A. After a
+rebase, `undo` from the main workspace also worked. After the rebase, `abandon` works but gives up the change of
 `writer`.
 
 ## Overlay after its base is rewritten or hidden
