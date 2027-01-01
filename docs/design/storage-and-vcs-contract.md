@@ -183,7 +183,7 @@ writing version" means the SliceVCS version that wrote the data.
 
 Evidence: `contract_refusal` names inputs of
 [the refusal script](../../tests/contract_refusal.sh)
-([run](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53175869850)).
+([run](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53181579399)).
 Other names are Rust tests
 ([run](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53172390696)).
 
