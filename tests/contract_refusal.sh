@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # A store or state file with an unknown version is refused through the command
-# line, and nothing changes. Store formats 1, 4, 5 and 6. No mount is needed.
+# line, and nothing changes. Store files on formats 1, 4, 5 and 6; then
+# workspace, overlay, import and receipt state. No mount is needed.
 # This script asserts: it prints no RESULT lines. "REFUSED input format=N" means
 # that both tries of each command for that input failed with the expected text,
 # and that the checked folders and the changed file stayed equal.
+# "IGNORED" is for an input that the product does not refuse.
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/contract.sh"
 
@@ -65,6 +67,14 @@ unchanged() {
         diff "$WORKROOT/changed" "$WORKROOT/now" | sed 's/^/  /' || true
     fi
 }
+# report_outside: show a change under .jj, outside the store.
+report_outside() {
+    outside_manifest > "$WORKROOT/outside.now"
+    if ! cmp -s "$WORKROOT/outside.changed" "$WORKROOT/outside.now"; then
+        echo "OUTSIDE_STORE_CHANGED $label"
+        diff "$WORKROOT/outside.changed" "$WORKROOT/outside.now" | sed 's/^/  /' || true
+    fi
+}
 # Every command works on the good state. Without this a refusal proves nothing.
 controls() {
     local command argv
@@ -119,11 +129,7 @@ refuse() {
             fi
         done
     done
-    outside_manifest > "$WORKROOT/outside.now"
-    if ! cmp -s "$WORKROOT/outside.changed" "$WORKROOT/outside.now"; then
-        echo "OUTSIDE_STORE_CHANGED $label"
-        diff "$WORKROOT/outside.changed" "$WORKROOT/outside.now" | sed 's/^/  /' || true
-    fi
+    report_outside
     # cp onto an existing file keeps its mode; -p restores a removed one.
     if [[ -e $file ]]; then cp -- "$original" "$file"; else cp -p -- "$original" "$file"; fi
     manifest "${folders[@]}" > "$WORKROOT/now"
@@ -142,6 +148,7 @@ arena_v3() {
     printf '3' | dd of="$1" bs=1 seek="$2" conv=notrunc status=none
 }
 record_header_two() { printf '\002\000' | dd of="$1" bs=1 conv=notrunc status=none; }
+next_schema() { sed -i 's/^{"schema":1,/{"schema":2,/' "$1"; }
 
 # new_repository NAME FORMAT: one commit with f.txt. Sets dir, repo, store and
 # format, and leaves the shell in the repository.
@@ -198,6 +205,128 @@ for number in 1 4 5 6; do
             arena_v3 "$store/packed-tree-data" 22
     fi
 done
+
+# Projected workspace state. It is outside the store, so the folder that holds
+# it is checked too. Both commands load the workspace and make no snapshot.
+new_repository projected 1
+proj="$dir/proj" working="$dir/proj/.jj/working_copy" state="$dir/proj/.jj/working_copy/projection.json"
+"$BIN" project-add "$proj" --name writer --writable
+cd "$proj"
+"$BIN" new "$BASE"
+[[ $(cat "$working/type") == slice-projected-writable-v1 ]]
+[[ $("$BIN" project-read f.txt) == base ]]
+commands=(project-overlay-status 'project-read f.txt')
+folders=("$store" "$working")
+metadata=("$repo/.jj" "$proj/.jj")
+output=''
+refuse workspace_type 'Unsupported working copy backend type' "$working/type" \
+    put "$working/type" future-working-copy
+refuse projection_version 'invalid projection state' "$state" \
+    sed -i 's/"version":2,/"version":3,/' "$state"
+refuse projection_field 'unknown field' "$state" sed -i 's/^{/{"future":1,/' "$state"
+refuse projection_mode 'projection mode/state version mismatch' "$state" \
+    sed -i 's/"version":2,/"version":1,/' "$state"
+
+# An overlay on a pooled store with one staged file.
+new_repository overlay 5
+stage="$dir/stage"
+"$BIN" bookmark create keep -r "$BASE"
+"$BIN" overlay-init "$BASE" "$stage" --bookmark keep
+printf 'staged\n' > "$dir/new.txt"
+"$BIN" overlay-put "$stage" f.txt "$dir/new.txt"
+[[ $("$BIN" overlay-read "$stage" f.txt) == staged ]]
+entries=$(find "$stage/records" -type f -name entry)
+[[ -f $entries ]]
+commands=("overlay-read $stage f.txt")
+folders=("$store" "$dir/pool" "$stage")
+metadata=("$repo/.jj")
+refuse overlay_version 'invalid or relocated overlay' "$stage/overlay.json" \
+    next_version "$stage/overlay.json"
+refuse overlay_record 'invalid overlay record header' "$entries" record_header_two "$entries"
+
+# The import manifest of a small synthetic Git repository.
+format=1
+dir="$WORKROOT/import"
+mkdir -p "$dir"
+cd "$dir"
+(
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    export GIT_AUTHOR_NAME=SliceVCS-Test GIT_AUTHOR_EMAIL=slicevcs-test@example.invalid
+    export GIT_COMMITTER_NAME=SliceVCS-Test GIT_COMMITTER_EMAIL=slicevcs-test@example.invalid
+    git init -q -b main source
+    printf 'base\n' > source/f.txt
+    git -C source add f.txt
+    git -C source commit -qm base
+    git clone --mirror --quiet source mirror.git
+)
+"$BIN" import-git mirror.git imported
+cd imported
+store="$dir/imported/.jj/repo/store"
+grep -qx "version=$format" "$store/slicevcs-format"
+output="$dir/export.git"
+commands=('verify-git-import ../mirror.git' "export-git $output --imported-history-only")
+folders=("$store")
+metadata=("$dir/imported/.jj")
+manifest_file="$store/git-import-v1/manifest.json"
+refuse import_schema 'unknown import manifest version' "$manifest_file" next_schema "$manifest_file"
+
+# A publication receipt with an unknown name is ignored today, not refused: a
+# repeated request is no longer recognized. The pinned Jujutsu does not check a
+# hash when it reads an operation file.
+new_repository receipt 1
+label="receipt_name format=$format"
+failed_before=$failures
+observe "$label: ref-state" "$BIN" ref-state release
+publish=("$BIN" publish-ref release --expected-operation "$(json_field operation)"
+    --expected-head absent --target "$BASE" --request-id r1)
+# published STATUS: the request succeeds with that status.
+published() {
+    observe "$label: expect $1" "${publish[@]}"
+    if [[ $observed_rc != 0 || $(json_field status) != "$1" ]]; then
+        echo "FATAL $label: the request did not give $1"
+        exit 1
+    fi
+}
+published published
+operation=$(json_field operation)
+published already_published
+operations="$repo/.jj/repo/op_store/operations"
+heads="$repo/.jj/repo/op_heads/heads"
+file="$operations/$operation"
+[[ -f $file && -f $heads/$operation ]]
+folders=("$store" "$operations" "$heads")
+metadata=("$repo/.jj")
+manifest "${folders[@]}" > "$WORKROOT/before"
+cp -p -- "$file" "$WORKROOT/original"
+python3 -I -c '
+import sys
+path = sys.argv[1]
+old, new = b"slicevcs.ref-publication.v1", b"slicevcs.ref-publication.v2"
+data = open(path, "rb").read()
+assert data.count(old) == 1
+open(path, "wb").write(data.replace(old, new))
+' "$file"
+cp -p -- "$file" "$WORKROOT/altered"
+manifest "${folders[@]}" > "$WORKROOT/changed"
+outside_manifest > "$WORKROOT/outside.changed"
+if cmp -s "$WORKROOT/before" "$WORKROOT/changed"; then
+    echo "FATAL $label: the comparison does not see the change"
+    exit 1
+fi
+for try in 1 2; do
+    observe "$label try $try" "${publish[@]}"
+    if [[ $observed_rc == 0 || $observed_out != *'Stale publication operation'* ]]; then
+        fail "try $try did not end with: Stale publication operation"
+    fi
+    unchanged "try $try"
+    cmp -- "$WORKROOT/altered" "$file" || fail "try $try changed the operation file"
+done
+report_outside
+cp -- "$WORKROOT/original" "$file"
+manifest "${folders[@]}" > "$WORKROOT/now"
+cmp -s "$WORKROOT/before" "$WORKROOT/now" || fail 'the folders differ after the original is back'
+published already_published
+if [[ $failures == "$failed_before" ]]; then printf 'IGNORED %s\n' "$label"; fi
 
 if [[ $failures != 0 ]]; then
     echo "$failures checks failed"
