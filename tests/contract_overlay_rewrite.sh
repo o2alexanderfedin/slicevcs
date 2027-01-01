@@ -132,5 +132,5 @@ done
 
 # No command lists the staged paths: these are all the overlay commands.
 observe 'overlay commands in the help' "$BIN" --help
-result commands.overlay "$(printf '%s\n' "$observed_out" | grep -oE 'overlay-[a-z]+' | LC_ALL=C sort -u | paste -sd, -)"
+result commands.overlay "$(awk '$1 ~ /^overlay-/ { print $1 }' <<< "$observed_out" | LC_ALL=C sort -u | paste -sd, -)"
 finish overlay_rewrite
