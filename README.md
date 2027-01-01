@@ -44,6 +44,27 @@ can restore the exact saved executable bytes alongside their source and build
 inputs without requiring a rebuild. This is a design goal for a complete
 workspace, not a guarantee that an independent rebuild is deterministic.
 
+### Native snapshot selection
+
+On the development branch (not the v0.2.0 binary), new local-disk SliceVCS
+workspaces use optional root and nested **`.slicevcsignore`** files with
+Git-style pattern semantics. With no native rules, arbitrary files are
+eligible for automatic capture, including files ignored by `.gitignore`.
+The latter belongs to Git workflows; it does not filter native capture.
+Already tracked files remain tracked after a rule change. Use the native
+`file track --include-ignored PATH` command to deliberately include an
+ignored file, and `file untrack PATH` to stop tracking an already ignored path.
+The default 1 MiB JJ auto-add limit is removed for new native workspaces;
+explicit user-configured size limits remain available.
+
+Existing local workspaces retain their earlier JJ ignore behavior until
+`slicevcs native-ignore-enable` is run explicitly. The command changes the
+local working-copy policy, not previously recorded snapshots. Projected
+explicit writes and pooled staging remain explicit captures rather than
+untracked-file scans. See the [native ignore design and migration
+guide](docs/design/native-ignore.md) and [issue #87](https://github.com/o2alexanderfedin/slicevcs/issues/87)
+for scope and qualification.
+
 ### Large monorepos and parallel engineering
 
 A large monorepo should not need a full clone or physical checkout for each
@@ -135,7 +156,10 @@ and [release notes](docs/releases/v0.2.0.md) for the acceptance boundaries.
 
 Development is initially on Linux x86-64 with Rust 1.100.0.
 The source bootstrap checks out pinned Jujutsu and SliceFS dependencies in
-sibling directories; it never overwrites mismatched or dirty existing checkouts.
+sibling directories; on development revisions containing native-ignore support,
+it constructs a verified clean JJ commit from the exact upstream base and the
+checked-in patch, only in a newly fetched private checkout. It never overwrites
+mismatched or dirty existing checkouts.
 
 ```sh
 git clone https://github.com/o2alexanderfedin/slicevcs.git

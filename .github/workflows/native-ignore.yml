@@ -1,0 +1,59 @@
+name: Native workspace ignore
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'crates/slicevcs-cli/src/main.rs'
+      - 'patches/jj-native-ignore.patch'
+      - 'scripts/bootstrap.sh'
+      - 'tests/bootstrap.sh'
+      - 'tests/native_ignore.sh'
+      - '.github/workflows/native-ignore.yml'
+      - 'Cargo.lock'
+permissions:
+  contents: read
+concurrency:
+  group: native-ignore-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  native-ignore:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: slicevcs
+          persist-credentials: false
+      - name: Native prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse3-dev pkg-config clang make
+      - name: Verify deterministic dependency and build exact sources
+        working-directory: slicevcs
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          bash tests/bootstrap.sh
+          bash scripts/bootstrap.sh --test
+          test "$(git -C ../jj rev-parse HEAD)" = 3a2c6e9302e48e2aaa848f5722d98f5e4d64526b
+          test "$(git -C ../jj rev-parse HEAD^{tree})" = 4057fb204c63d0cd62355844f1fd41fb6c08b4d9
+          test -z "$(git -C ../jj status --porcelain)"
+          cargo build --locked -p slicevcs
+      - name: Real native CLI snapshots and explicit staging
+        working-directory: slicevcs
+        run: |
+          set -euo pipefail
+          export BIN="$PWD/target/debug/slicevcs"
+          export WORKROOT="$RUNNER_TEMP/slicevcs-native-ignore"
+          mkdir -p "$WORKROOT"
+          "$BIN" --version
+          for packed in 0 1; do
+            PACKED_TREES="$packed" REQUIRE_FUSE=0 bash tests/native_ignore.sh
+          done
+          echo "Actual writable FUSE qualification remains a separate capable-runner gate."

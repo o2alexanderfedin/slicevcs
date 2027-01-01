@@ -1,0 +1,297 @@
+diff --git a/local-working-copy/src/local_working_copy.rs b/local-working-copy/src/local_working_copy.rs
+index d7bb565..4ab304b 100644
+--- a/local-working-copy/src/local_working_copy.rs
++++ b/local-working-copy/src/local_working_copy.rs
+@@ -52,6 +52,7 @@ use futures::io::AllowStdIo;
+ use itertools::EitherOrBoth;
+ use itertools::Itertools as _;
+ use jj_config::config::ConfigGetError;
++use jj_config::config::ConfigSource;
+ use jj_config::settings::UserSettings;
+ use jj_core::backend::BackendError;
+ use jj_core::backend::CopyId;
+@@ -1352,6 +1353,17 @@ impl TreeState {
+     pub async fn snapshot(
+         &mut self,
+         options: &SnapshotOptions<'_>,
++    ) -> Result<(bool, SnapshotStats), SnapshotError> {
++        self.snapshot_with_ignore_file(options, ".gitignore").await
++    }
++
++    /// Snapshot with a different per-directory ignore file name. Matching,
++    /// tracking, sparse fallback and filesystem-monitor invalidation remain
++    /// identical to the ordinary local working copy.
++    async fn snapshot_with_ignore_file(
++        &mut self,
++        options: &SnapshotOptions<'_>,
++        ignore_file_name: &'static str,
+     ) -> Result<(bool, SnapshotStats), SnapshotError> {
+         let SnapshotOptions {
+             base_ignores,
+@@ -1369,7 +1381,7 @@ impl TreeState {
+             watchman_clock,
+             should_update_watchman_clock,
+         } = self
+-            .make_fsmonitor_matcher(&self.fsmonitor_settings)
++            .make_fsmonitor_matcher(&self.fsmonitor_settings, ignore_file_name)
+             .await?;
+         let fsmonitor_matcher = match fsmonitor_matcher.as_ref() {
+             None => &EverythingMatcher,
+@@ -1398,6 +1410,7 @@ impl TreeState {
+         trace_span!("traverse filesystem").in_scope(|| -> Result<(), SnapshotError> {
+             let snapshotter = FileSnapshotter {
+                 tree_state: self,
++                ignore_file_name,
+                 current_tree: &self.tree,
+                 matcher: &matcher,
+                 sparse_matcher: sparse_matcher.as_ref(),
+@@ -1496,6 +1509,7 @@ impl TreeState {
+     async fn make_fsmonitor_matcher(
+         &self,
+         fsmonitor_settings: &FsmonitorSettings,
++        ignore_file_name: &str,
+     ) -> Result<FsmonitorMatcher, SnapshotError> {
+         let (watchman_clock, changed_files) = match fsmonitor_settings {
+             FsmonitorSettings::None => (None, None),
+@@ -1540,7 +1554,7 @@ impl TreeState {
+                             .iter()
+                             .filter_map(|repo_path| {
+                                 let (parent, basename) = repo_path.split()?;
+-                                (basename.as_internal_str() == ".gitignore")
++                                (basename.as_internal_str() == ignore_file_name)
+                                     .then(|| parent.to_owned())
+                             })
+                             .collect_vec();
+@@ -1589,6 +1603,7 @@ struct PresentDirEntries {
+ /// Helper to scan local-disk directories and files in parallel.
+ struct FileSnapshotter<'a> {
+     tree_state: &'a TreeState,
++    ignore_file_name: &'static str,
+     current_tree: &'a MergedTree,
+     matcher: &'a dyn Matcher,
+     sparse_matcher: &'a dyn Matcher,
+@@ -1642,7 +1657,8 @@ impl FileSnapshotter<'_> {
+             file_states,
+         } = directory_to_visit;
+ 
+-        let git_ignore_file_name = RepoPathComponent::new(".gitignore").expect("static string");
++        let git_ignore_file_name =
++            RepoPathComponent::new(self.ignore_file_name).expect("static ignore file name");
+         if let Some(git_ignore_contents) = self
+             .read_gitignore(&disk_dir, &dir, git_ignore_file_name)
+             .block_on()?
+@@ -2800,12 +2816,18 @@ pub struct LocalWorkingCopy {
+     checkout_state: CheckoutState,
+     tree_state: OnceCell<TreeState>,
+     tree_state_settings: TreeStateSettings,
++    native_ignore: bool,
++    native_default_unlimited: bool,
+ }
+ 
+ #[async_trait(?Send)]
+ impl WorkingCopy for LocalWorkingCopy {
+     fn name(&self) -> &str {
+-        Self::NAME
++        if self.native_ignore {
++            Self::NATIVE_IGNORE_NAME
++        } else {
++            Self::NAME
++        }
+     }
+ 
+     fn workspace_name(&self) -> &WorkspaceName {
+@@ -2831,6 +2853,9 @@ impl WorkingCopy for LocalWorkingCopy {
+             err: err.into(),
+         })?;
+ 
++        // A command that already opened a legacy workspace must not take
++        // another legacy snapshot after explicit migration under this lock.
++        self.validate_ignore_mode()?;
+         let wc = Self {
+             store: self.store.clone(),
+             working_copy_path: self.working_copy_path.clone(),
+@@ -2842,6 +2867,8 @@ impl WorkingCopy for LocalWorkingCopy {
+             // hasn't changed.
+             tree_state: OnceCell::new(),
+             tree_state_settings: self.tree_state_settings.clone(),
++            native_ignore: self.native_ignore,
++            native_default_unlimited: self.native_default_unlimited,
+         };
+         let old_operation_id = wc.operation_id().clone();
+         let old_tree = wc.tree()?.clone();
+@@ -2860,6 +2887,85 @@ impl LocalWorkingCopy {
+     /// Name of this working copy implementation.
+     pub const NAME: &str = "local";
+ 
++    /// Versioned on-disk working-copy type for native SliceVCS ignores.
++    /// Older readers do not know this type and cannot silently reinterpret it.
++    pub const NATIVE_IGNORE_NAME: &str = "slice-local-ignore-v1";
++
++    fn with_native_ignore(mut self, settings: &UserSettings) -> Self {
++        self.native_ignore = true;
++        // Do not inherit JJ's built-in 1 MiB default, but respect explicit
++        // snapshot.max-new-file-size configuration, including 1 MiB.
++        self.native_default_unlimited = !settings.config().layers().iter().any(|layer| {
++            layer.source != ConfigSource::Default
++                && !matches!(layer.look_up_item("snapshot.max-new-file-size"), Ok(None))
++        });
++        self
++    }
++
++    fn validate_ignore_mode(&self) -> Result<(), WorkingCopyStateError> {
++        let mode = fs::read_to_string(self.state_path.join("type"));
++        let valid = match &mode {
++            Ok(name) => name.trim() == self.name(),
++            // Internal temporary legacy working copies have no type file.
++            Err(err) if err.kind() == io::ErrorKind::NotFound => !self.native_ignore,
++            Err(_) => false,
++        };
++        if valid {
++            return Ok(());
++        }
++        Err(WorkingCopyStateError {
++            message: "Working copy ignore policy changed; reopen the workspace".to_owned(),
++            err: io::Error::other("working-copy type no longer matches this reader").into(),
++        })
++    }
++
++    /// Explicitly migrate only the local working-copy metadata. No filesystem
++    /// snapshot, commit, operation or path removal takes place.
++    pub fn enable_native_ignore(&self) -> Result<(), WorkingCopyStateError> {
++        fn migration_error(err: impl Into<Box<dyn Error + Send + Sync>>) -> WorkingCopyStateError {
++            WorkingCopyStateError {
++                message: "Failed to migrate native ignore policy".to_owned(),
++                err: err.into(),
++            }
++        }
++        let _lock = FileLock::lock(self.state_path.join("working_copy.lock"))
++            .map_err(migration_error)?;
++        let type_path = self.state_path.join("type");
++        let name = fs::read_to_string(&type_path).map_err(migration_error)?;
++        if name.trim() == Self::NATIVE_IGNORE_NAME {
++            return Ok(());
++        }
++        if self.native_ignore || name.trim() != Self::NAME {
++            return Err(migration_error(io::Error::other("not a legacy local working copy")));
++        }
++        // Reset the old fsmonitor clock first: paths previously excluded by
++        // .gitignore must not be missed on the first native snapshot.
++        let mut state = TreeState::load(
++            self.store.clone(),
++            self.working_copy_path.clone(),
++            self.state_path.clone(),
++            &self.tree_state_settings,
++        )
++        .map_err(migration_error)?;
++        state.reset_watchman();
++        state.save().map_err(migration_error)?;
++        #[cfg(unix)]
++        File::open(&self.state_path)
++            .and_then(|dir| dir.sync_all())
++            .map_err(migration_error)?;
++        let mut temp = new_temp_file_with_default_permissions(&self.state_path)
++            .map_err(migration_error)?;
++        temp.as_file_mut()
++            .write_all(Self::NATIVE_IGNORE_NAME.as_bytes())
++            .map_err(migration_error)?;
++        persist_temp_file(temp, &type_path).map_err(migration_error)?;
++        #[cfg(unix)]
++        File::open(&self.state_path)
++            .and_then(|dir| dir.sync_all())
++            .map_err(migration_error)?;
++        Ok(())
++    }
++
+     /// Initializes a new working copy at `working_copy_path`. The working
+     /// copy's state will be stored in the `state_path` directory. The working
+     /// copy will have the empty tree checked out.
+@@ -2898,6 +3004,8 @@ impl LocalWorkingCopy {
+             checkout_state,
+             tree_state: OnceCell::with_value(tree_state),
+             tree_state_settings,
++            native_ignore: false,
++            native_default_unlimited: false,
+         })
+     }
+ 
+@@ -2921,6 +3029,8 @@ impl LocalWorkingCopy {
+             checkout_state,
+             tree_state: OnceCell::new(),
+             tree_state_settings,
++            native_ignore: false,
++            native_default_unlimited: false,
+         })
+     }
+ 
+@@ -3025,6 +3135,47 @@ impl WorkingCopyFactory for LocalWorkingCopyFactory {
+     }
+ }
+ 
++/// Factory for the versioned, native-ignore local working-copy type.
++pub struct NativeIgnoreWorkingCopyFactory;
++
++impl WorkingCopyFactory for NativeIgnoreWorkingCopyFactory {
++    fn init_working_copy(
++        &self,
++        store: Arc<Store>,
++        working_copy_path: PathBuf,
++        state_path: PathBuf,
++        operation_id: OperationId,
++        workspace_name: WorkspaceNameBuf,
++        settings: &UserSettings,
++    ) -> Result<Box<dyn WorkingCopy>, WorkingCopyStateError> {
++        Ok(Box::new(LocalWorkingCopy::init(
++            store,
++            working_copy_path,
++            state_path,
++            operation_id,
++            workspace_name,
++            settings,
++        )?
++        .with_native_ignore(settings)))
++    }
++
++    fn load_working_copy(
++        &self,
++        store: Arc<Store>,
++        working_copy_path: PathBuf,
++        state_path: PathBuf,
++        settings: &UserSettings,
++    ) -> Result<Box<dyn WorkingCopy>, WorkingCopyStateError> {
++        Ok(Box::new(LocalWorkingCopy::load(
++            store,
++            working_copy_path,
++            state_path,
++            settings,
++        )?
++        .with_native_ignore(settings)))
++    }
++}
++
+ /// A working copy that's locked on disk. The lock is held until you call
+ /// `finish()` or `discard()`.
+ pub struct LockedLocalWorkingCopy {
+@@ -3068,8 +3219,22 @@ impl LockedWorkingCopy for LockedLocalWorkingCopy {
+         &mut self,
+         options: &SnapshotOptions,
+     ) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
++        let native_ignore = self.wc.native_ignore;
++        let native_default_unlimited = self.wc.native_default_unlimited;
+         let tree_state = self.wc.tree_state_mut()?;
+-        let (is_dirty, stats) = tree_state.snapshot(options).await?;
++        let (is_dirty, stats) = if native_ignore {
++            let mut native_options = options.clone();
++            // No host / global Git policy may affect native capture.
++            native_options.base_ignores = GitIgnoreFile::empty();
++            // The documented, pinned JJ CLI built-in default is 1 MiB.
++            // Keep other explicit SnapshotOptions limits intact.
++            if native_default_unlimited && options.max_new_file_size == 1024 * 1024 {
++                native_options.max_new_file_size = u64::MAX;
++            }
++            tree_state.snapshot_with_ignore_file(&native_options, ".slicevcsignore").await?
++        } else {
++            tree_state.snapshot(options).await?
++        };
+         self.tree_state_dirty |= is_dirty;
+         Ok((tree_state.current_tree().clone(), stats))
+     }

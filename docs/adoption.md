@@ -62,6 +62,19 @@ A conventional Git client may still materialize its checkout. Native projected
 workspaces use the SliceVCS/Jujutsu interfaces; normal tools may read the mounted filesystem without knowing its VCS format;
 opt-in writable mounts support a deliberately bounded regular-file subset.
 
+### Native ignores and migration
+
+Development revisions with [#87](https://github.com/o2alexanderfedin/slicevcs/issues/87)
+use `.slicevcsignore` for automatic capture in newly created local native
+workspaces, independently of Git. Existing local workspaces remain legacy
+until explicitly migrated with `slicevcs native-ignore-enable`. Before migrating,
+stop other clients and copy deliberately chosen rules into the native file;
+without native rules, the next snapshot may include previously untracked
+artifacts. This is not a rollback or history rewrite. Older binaries cannot
+open the new working-copy type. Explicit staged edits remain explicit; see
+the [design and migration guide](design/native-ignore.md) for command examples,
+supported scope and test evidence.
+
 ## Operational and maintenance risk
 
 This is a young project; it does not yet have an established independent

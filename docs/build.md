@@ -31,12 +31,21 @@ Cargo's path dependencies require the following sibling layout:
 ```text
 parent/
   slicevcs/
-  jj/       7c41378fabc3603d72c4b77fc3ab77cc0aab1412
+  jj/       3a2c6e9302e48e2aaa848f5722d98f5e4d64526b (derived clean commit)
   slicefs/  b09850e4621a3a94cf9fba5961dbd458a0e74359
 ```
 
 The exact commits are pinned by the script and correspond to the current
-locked source configuration. The script validates all existing siblings before
+locked source configuration. For native-ignore support, bootstrap fetches the
+upstream JJ base `7c41378fabc3603d72c4b77fc3ab77cc0aab1412`, applies the
+checked-in Apache-2.0-compatible [patch](../patches/jj-native-ignore.patch)
+only in a fresh private checkout, then checks the derived tree
+`4057fb204c63d0cd62355844f1fd41fb6c08b4d9` and deterministic commit
+`3a2c6e9302e48e2aaa848f5722d98f5e4d64526b`. The commit uses a fixed
+author, committer, date, message and parent, without signing or relying on
+user identity; a patch mismatch fails closed. It is not an upstream Git tag
+or a separately downloaded fork. Cargo lockfile and SliceFS pin are unchanged.
+The script validates all existing siblings before
 network transfers. An existing sibling is accepted only when it is an
 independent Git worktree at the exact commit with no modified, staged,
 untracked or dirty-submodule files (Git-ignored generated files are not
@@ -45,9 +54,14 @@ directories, wrong pins and Git environment variables redirecting repository sta
 fetches into, resets, cleans, stashes, switches or overwrites them. Their
 configured Git remotes need not match because the full commit ID is checked.
 
-Missing dependencies are fetched by exact SHA into private temporary sibling
-directories, checked out detached, verified, then moved without clobbering a
-destination. If the fetch fails, no incomplete public checkout is installed.
+Missing dependencies are fetched by exact upstream SHA into private temporary
+sibling directories, checked out detached, and (for JJ) derived as above,
+verified clean at the required pin, then moved without clobbering a destination.
+A previous unmodified JJ sibling at the original upstream pin is deliberately
+refused unchanged; use a new parent directory for this revision, rather than
+resetting or modifying an existing checkout. Direct Cargo builds of the new
+SliceVCS require the derived JJ API: run `bootstrap.sh --prepare-only` first.
+If the fetch fails, no incomplete public checkout is installed.
 If the second fetch fails after the first succeeds, the already-complete first
 dependency remains available on retry. A checkout modified concurrently is
 not supported; Git and Cargo should have exclusive use of the checkout during

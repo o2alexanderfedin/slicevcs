@@ -27,7 +27,11 @@ mod pooled_overlay;
 #[derive(clap::Parser, Clone, Debug)]
 enum Command {
     /// Initialize a native repository, optionally attaching a trusted-local chunk pool.
-    InitSlice { #[arg(long)] packed_trees: bool, #[arg(long)] pool: Option<std::path::PathBuf> },
+    InitSlice { #[arg(long)] packed_trees: bool, #[arg(long)] pool: Option<std::path::PathBuf>,
+        /// Explicitly retain the old JJ .gitignore-based local snapshot policy.
+        #[arg(long)] legacy_git_ignore: bool },
+    /// Explicitly migrate a local native workspace from legacy .gitignore to .slicevcsignore.
+    NativeIgnoreEnable,
     /// Initialize a new trusted-local shared content pool (no raw-object isolation).
     PoolInit { directory: std::path::PathBuf },
     /// Import a complete local bare SHA-1 Git mirror into a new native repository.
@@ -149,14 +153,40 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             pool::create(&helper.cwd().join(directory)).map_err(user_error)?;
             Ok(())
         }
-        Command::InitSlice { packed_trees, pool: shared_pool } => {
+        Command::InitSlice { packed_trees, pool: shared_pool, legacy_git_ignore } => {
             let path = helper.cwd();
             let pool=shared_pool.map(|p| pool::preflight(&path.join(p),path)).transpose().map_err(user_error)?;
             let settings = helper.settings_for_new_workspace(ui,path)?.0;
-            Workspace::init_with_backend(&settings, path, WorkspaceName::DEFAULT,
-                &|_, p| Ok(Box::new(SliceBackend::init_with_pool(p,packed_trees,pool.as_deref())?)),
-                signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
+            let factories = jj_lib::store_factories::StoreInitializers {
+                backend: &|_, p| Ok(Box::new(SliceBackend::init_with_pool(p,packed_trees,pool.as_deref())?)),
+                ..jj_lib::default_backend_factories::default_store_initializers()
+            };
+            let native = jj_lib::local_working_copy::NativeIgnoreWorkingCopyFactory;
+            let legacy = jj_lib::local_working_copy::LocalWorkingCopyFactory {};
+            let wc_factory: &dyn jj_lib::working_copy::WorkingCopyFactory = if legacy_git_ignore {
+                &legacy
+            } else {
+                &native
+            };
+            Workspace::init_with_factories(&settings, path, WorkspaceName::DEFAULT, &factories,
+                signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?, wc_factory,
             ).await?;
+            Ok(())
+        }
+        Command::NativeIgnoreEnable => {
+            if !helper.is_at_head_operation() {
+                return Err(user_error("Native ignore migration requires the current operation"));
+            }
+            // No workspace_helper(): changing the policy must not take a legacy snapshot.
+            let workspace = helper.load_workspace()?;
+            if workspace.repo_loader().store().backend_impl::<SliceBackend>().is_none() {
+                return Err(user_error("Native ignore migration requires a native SliceVCS repository"));
+            }
+            let wc = workspace.working_copy()
+                .downcast_ref::<jj_lib::local_working_copy::LocalWorkingCopy>()
+                .ok_or_else(|| user_error("Native automatic ignore rules apply to local disk workspaces, not explicit projected staging"))?;
+            wc.enable_native_ignore().map_err(user_error)?;
+            writeln!(ui.status(), "Native .slicevcsignore policy enabled; no snapshot or history was changed.")?;
             Ok(())
         }
         Command::ImportGit { source, destination, packed_trees } => {
@@ -166,9 +196,13 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             // Never import into or overwrite an existing repository.
             std::fs::create_dir(&path).map_err(user_error)?;
             let settings=helper.settings_for_new_workspace(ui,&path)?.0;
-            let (workspace,repo)=Workspace::init_with_backend(&settings,&path,WorkspaceName::DEFAULT,
-                &|_,p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
-                signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
+            let factories = jj_lib::store_factories::StoreInitializers {
+                backend: &|_, p| Ok(Box::new(SliceBackend::init(p,packed_trees)?)),
+                ..jj_lib::default_backend_factories::default_store_initializers()
+            };
+            let (workspace,repo)=Workspace::init_with_factories(&settings,&path,WorkspaceName::DEFAULT,
+                &factories, signer_from_settings(&settings).map_err(WorkspaceInitError::SignInit)?,
+                &jj_lib::local_working_copy::NativeIgnoreWorkingCopyFactory,
             ).await?;
             git_import::import(&mirror,repo,workspace.repo_path()).await.map_err(user_error)?;
             Ok(())
@@ -613,6 +647,8 @@ fn main() -> std::process::ExitCode {
     let mut factories = StoreFactories::empty();
     factories.add_backend(SliceBackend::NAME, Box::new(|_, path| Ok(Box::new(SliceBackend::load(path)?))));
     let mut wc_factories = jj_lib::workspace::WorkingCopyFactories::new();
+    wc_factories.insert(jj_lib::local_working_copy::LocalWorkingCopy::NATIVE_IGNORE_NAME.to_owned(),
+        Box::new(jj_lib::local_working_copy::NativeIgnoreWorkingCopyFactory));
     wc_factories.insert(projection::NAME.to_owned(), Box::new(projection::Factory { writable: false }));
     wc_factories.insert(projection::WRITABLE_NAME.to_owned(),Box::new(projection::Factory { writable:true }));
     CliRunner::init().name("slicevcs").version(env!("CARGO_PKG_VERSION")).add_store_factories(factories)
