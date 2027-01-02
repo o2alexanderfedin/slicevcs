@@ -178,6 +178,8 @@ Git's merge engine sets `rename_empty = 0` (`merge-ort.c:3351`, tag v2.50.1), so
 
 ### Rule that matches the locked wording
 
+> Replaced on 2027-01-01 by Option A: one pass over the added files in path order, same file name preferred. Use the rest of this section, but not "Pass 1" and "Pass 2".
+
 - Candidates: removed and added leaves of kind file or symlink. Key = (kind, content ID). The executable bit is ignored. Gitlinks and folders never pair.
 - Files with empty content never pair.
 - "Path order" = byte order of the full internal path string. This is Git's order. It is **not** `RepoPath`'s `Ord`, which sorts `/` before every byte (`core/src/repo_path.rs:545-570`).
@@ -410,7 +412,7 @@ fn get_copy_records(&self, p: Option<&[RepoPathBuf]>, root: &CommitId, head: &Co
 }
 ```
 
-### Pairing, locked wording (`renames.rs`)
+### Pairing, old wording, replaced by Option A (`renames.rs`)
 
 ```rust
 // removed, added: slices of (path, Key) sorted by path bytes; Key = (kind, id).
@@ -482,9 +484,9 @@ Not a rename or migration phase. No saved format changes: v2 is command output, 
 
 Not verified by any run: every new SliceVCS and Jujutsu behavior, symlink rename rendering, the `--no-integrate-operation` remark.
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-Not blocking; recommendation given.
+RESOLVED on 2027-01-01: both recommendations are accepted.
 1. `status` shows `M` for type and executable-bit changes. Recommendation: keep Jujutsu's letters; no patch.
 2. Conflicted commits and some merge comparisons show add and remove instead of rename. Recommendation: accept and document; Phase 3 calls the pairing on resolved base and side trees.
 
