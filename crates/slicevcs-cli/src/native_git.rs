@@ -1037,4 +1037,37 @@ mod tests{
         assert!(error.contains("invalid mirror outbox record"),"{error}");
         assert_eq!(fs::read(&path).unwrap(),before);
     }
+    #[test]
+    fn saved_mirror_state_must_be_complete(){
+        let binding=|device|Some(RootBinding{path:PathBuf::from("/native"),device,inode:Some(2)});
+        let bound=Policy{destination:Some(PathBuf::from("/disposable")),bookmark:Some("main".into()),binding:binding(Some(1)),..Policy::default()};
+        assert!(bound.validate().is_ok());
+        for wrong in [Policy{binding:binding(Some(1)),..Policy::default()},Policy{binding:binding(None),..bound}]{
+            let error=wrong.validate().unwrap_err().to_string();
+            assert!(error.contains("invalid mirror root authorization binding"),"{error}");
+        }
+        let intent=|state:&str,git_head:Option<&str>|Intent{schema:1,generation:0,owner:PathBuf::from("/native"),
+            destination:PathBuf::from("/disposable"),bookmark:"main".into(),operation:"0".repeat(128),
+            native_head:Some("0".repeat(128)),state:state.into(),git_head:git_head.map(str::to_owned),
+            projection:Projection::Full,projection_id:None,failure:None};
+        assert!(intent("synced",Some(&"1".repeat(40))).validate().is_ok());
+        for wrong in [intent("synced",None),intent("blocked",None),intent("retry",None),intent("other",None)]{
+            let error=wrong.validate().unwrap_err().to_string();
+            assert!(error.contains("inconsistent mirror outbox record"),"{error}");
+        }
+    }
+    #[test]
+    fn metadata_store_type_must_be_a_known_regular_file(){
+        let temp=tempfile::tempdir().unwrap();let marker=temp.path().join("type");
+        fs::create_dir(&marker).unwrap();
+        let error=type_marker(temp.path(),"known").unwrap_err().to_string();
+        assert!(error.contains("unsupported operation metadata store layout"),"{error}");
+        fs::remove_dir(&marker).unwrap();
+        for text in ["other","known-and-more"]{
+            fs::write(&marker,text).unwrap();
+            let error=type_marker(temp.path(),"known").unwrap_err().to_string();
+            assert!(error.contains("unsupported operation metadata store type"),"{error}");
+        }
+        fs::write(&marker,"known").unwrap();type_marker(temp.path(),"known").unwrap();
+    }
 }

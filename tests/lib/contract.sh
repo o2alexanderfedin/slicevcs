@@ -112,3 +112,67 @@ for name in sys.argv[2].split("."):
 print("null" if value is None else value)
 ' "$observed_out" "$1" 2>/dev/null || echo not_json
 }
+
+# For scripts that assert. They print no RESULT lines. A wrong result is counted,
+# so that one run shows all of them. End such a script with finish_checked NAME.
+check_failures=0
+wrong() {
+    printf 'FINDING %s\n' "$*"
+    check_failures=$((check_failures + 1))
+}
+finish_checked() {
+    if [[ $check_failures != 0 ]]; then
+        printf 'FAILED %s: %s findings\n' "$1" "$check_failures"
+        exit 1
+    fi
+    finish "$1"
+}
+
+# state_of PATH...: type, mode, link target and hash of each entry. The folders
+# "store" and "index" are left out: both only grow, and a refused command can
+# leave an unused object there.
+state_of() {
+    local path
+    for path in "$@"; do
+        printf 'PATH %s\n' "${path#"$WORKROOT"/}"
+        if [[ -d $path ]]; then
+            (cd "$path" &&
+                find . \( -path ./store -o -path ./index \) -prune -o -printf '%y %m %p %l\n' | LC_ALL=C sort &&
+                find . \( -path ./store -o -path ./index \) -prune -o -type f -print0 |
+                LC_ALL=C sort -z | xargs -0 -r sha256sum)
+        elif [[ -f $path ]]; then
+            sha256sum < "$path"
+        else
+            echo absent
+        fi
+    done
+}
+
+# refused LABEL TEXT COMMAND...: the command must fail with TEXT, and the state
+# of each path in the array "watched" must stay equal.
+watched=()
+refused() {
+    local label=$1 text=$2
+    shift 2
+    state_of "${watched[@]}" > "$WORKROOT/state.before"
+    observe "$label" "$@"
+    state_of "${watched[@]}" > "$WORKROOT/state.after"
+    if [[ $observed_rc == 0 || $observed_rc == 124 || $observed_out != *"$text"* ]]; then
+        wrong "$label: expected a refusal with: $text"
+    fi
+    if ! cmp -s "$WORKROOT/state.before" "$WORKROOT/state.after"; then
+        wrong "$label: a refused command changed the state"
+        diff "$WORKROOT/state.before" "$WORKROOT/state.after" | sed 's/^/  /' || true
+    fi
+}
+# accepted LABEL COMMAND...: the command must succeed.
+accepted() {
+    observe "$@"
+    if [[ $observed_rc != 0 ]]; then wrong "$1: the command failed"; fi
+}
+# equal LABEL ACTUAL EXPECTED
+equal() {
+    if [[ $2 != "$3" ]]; then wrong "$1: expected $3, got $2"; fi
+}
+# field_is LABEL NAME EXPECTED: a JSON field of the last observed command.
+field_is() { equal "$1 $2" "$(json_field "$2")" "$3"; }

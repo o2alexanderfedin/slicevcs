@@ -793,4 +793,26 @@ mod tests{
             assert_eq!(fs::read(&path).unwrap(),before);
         }
     }
+    #[test]
+    fn transport_output_is_bounded_and_read_errors_are_kept(){
+        // Interrupted once, then output without an end.
+        struct Endless(bool);
+        impl Read for Endless{
+            fn read(&mut self,buffer:&mut [u8])->io::Result<usize>{
+                if !std::mem::replace(&mut self.0,true){return Err(io::ErrorKind::Interrupted.into());}
+                buffer.fill(b'x');Ok(buffer.len())
+            }
+        }
+        struct Broken;
+        impl Read for Broken{fn read(&mut self,_:&mut [u8])->io::Result<usize>{Err(io::ErrorKind::BrokenPipe.into())}}
+        let mut reader=Endless(false);let mut data=Vec::new();let mut overflow=false;
+        // Each call ends, so that the caller can check its time limit.
+        assert!(!pump(&mut reader,&mut data,&mut overflow).unwrap());
+        assert!(!data.is_empty()&&!overflow);
+        assert!(!pump(&mut reader,&mut data,&mut overflow).unwrap());
+        assert_eq!((data.len(),overflow),(MAX_CAPTURE,true));
+        let error=pump(&mut Broken,&mut data,&mut overflow).unwrap_err();
+        assert_eq!(error.kind(),io::ErrorKind::BrokenPipe);
+        assert!(pump(&mut io::empty(),&mut data,&mut overflow).unwrap());
+    }
 }
