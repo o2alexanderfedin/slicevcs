@@ -691,6 +691,8 @@ pub(crate) async fn sync(loader:&RepoLoader,repo_path:&Path)->Result<SyncStatus>
     let _guard=lock(repo_path)?;
     let p=load_policy(repo_path)?;
     if !p.active(){return Ok(inert(&p));}
+    // Refuse an unknown outbox before the mirror changes, not after.
+    outbox_at(repo_path)?;
     let destination=p.destination.as_deref().ok_or_else(||invalid("missing local destination"))?;
     let bookmark=p.bookmark.as_deref().ok_or_else(||invalid("missing selected bookmark"))?;
     validate_ref_name(bookmark)?;
@@ -1001,5 +1003,38 @@ mod tests{
     fn unsafe_tree_names_fail_closed(){
         for name in ["",".","..",".Git",".jj","a/b","a\\b","a\0b"]{assert!(name_ok(name).is_err());}
         for name in ["a","a.txt","space name","unicode-λ","x\ny"]{assert!(name_ok(name).is_ok());}
+    }
+    #[test]
+    fn refuses_unknown_mirror_policy_schema(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(POLICY);
+        let mut p=Policy::default();
+        durable_json(&path,&p).unwrap();assert!(load_policy(temp.path()).is_ok());
+        p.schema=2;durable_json(&path,&p).unwrap();let before=fs::read(&path).unwrap();
+        let error=load_policy(temp.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid mirror policy"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_mirror_map_schema(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(MAP);
+        let mut map=Map::empty(temp.path().to_owned(),"main".into(),Projection::Full);
+        let check=||read_json::<Map>(&path).unwrap().unwrap().validate(temp.path(),"main",&Projection::Full);
+        durable_json(&path,&map).unwrap();assert!(check().is_ok());
+        map.schema=2;durable_json(&path,&map).unwrap();let before=fs::read(&path).unwrap();
+        let error=check().unwrap_err().to_string();
+        assert!(error.contains("mirror belongs to another native root"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+    #[test]
+    fn refuses_unknown_outbox_schema(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(OUTBOX);
+        let mut intent=Intent{schema:1,generation:0,owner:temp.path().to_owned(),destination:PathBuf::from("/disposable"),
+            bookmark:"main".into(),operation:"0".repeat(128),native_head:None,state:"blocked".into(),git_head:None,
+            projection:Projection::Full,projection_id:None,failure:None};
+        durable_json(&path,&intent).unwrap();assert!(outbox_at(temp.path()).is_ok());
+        intent.schema=2;durable_json(&path,&intent).unwrap();let before=fs::read(&path).unwrap();
+        let error=outbox_at(temp.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid mirror outbox record"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
     }
 }

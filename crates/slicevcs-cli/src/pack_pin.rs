@@ -221,4 +221,15 @@ mod tests{
         let again=PackPin::acquire(&src).expect("reacquire after first pin fully dropped and original removed");
         drop(again);
     }
+    #[test]
+    fn refuses_unknown_pin_owner(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(OWNER);
+        let owner=|schema|Owner{schema,source:PathBuf::from("/disposable"),device:1,inode:2};
+        write_owner(&path,&owner(1)).unwrap();assert!(valid_owner(&path,&owner(1)).is_ok());
+        let unknown=serde_json::to_vec(&owner(2)).unwrap();
+        fs::write(&path,&unknown).unwrap();
+        let error=valid_owner(&path,&owner(1)).unwrap_err().to_string();
+        assert!(error.contains("pin scratch belongs to a different source depot"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),unknown);
+    }
 }

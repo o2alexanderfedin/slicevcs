@@ -375,3 +375,18 @@ pub(crate) async fn run_once(repo_path:&Path,merge_options:jj_core::files::Merge
         Err(problem)=>record_failure(repo_path,&obs,intent,problem),
     }
 }
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn refuses_unknown_worker_scratch(){
+        let temp=tempfile::tempdir().unwrap();let path=temp.path().join(OWNER);
+        let owner=Path::new("/disposable");
+        durable_json(&path,&stage_owner(owner)).unwrap();assert!(owned(temp.path(),owner).is_ok());
+        let mut unknown=stage_owner(owner);unknown["schema"]=serde_json::json!(2);
+        durable_json(&path,&unknown).unwrap();let before=fs::read(&path).unwrap();
+        let error=owned(temp.path(),owner).unwrap_err().to_string();
+        assert!(error.contains("unknown worker scratch"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
+    }
+}

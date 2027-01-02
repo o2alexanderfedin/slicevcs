@@ -38,16 +38,17 @@ Saved history is never silently lost or changed: any committed state can be foun
 - ✓ Pool lease is released at its final owner (#91, PR #92, merged to `develop`, not released)
 - ✓ Native-to-Git mirror with Git-ignore projection and a scoped remote push (v0.3.0)
 
+- ✓ Native `.slicevcsignore` with Git-compatible rules (#87) — v0.3.2
+- ✓ Every third-party crate in a release package has its license notice (#65) — v0.3.1, Phase 6
+- ✓ Documented, tested storage and VCS contract (#6) — Phase 1
+
 ### Active
 
-- [ ] Native `.slicevcsignore` with Git-compatible rules (#87, PR #90)
-- [ ] Documented, tested storage and VCS contract (#6)
 - [ ] Status, rename-aware diff and path history (#4)
 - [ ] Deterministic three-way merge with explicit conflicts (#11)
 - [ ] Rebase, cherry-pick, revert and recovery (#10)
 - [ ] Git mirror remaining acceptance, including rewritten and conflicted history (#71)
 - [ ] Warn when saving files with permissions that cannot be restored (#95, warning only)
-- [ ] Every third-party crate in a release package has its license notice (#65)
 
 ### Out of Scope
 
@@ -80,14 +81,14 @@ Saved history is never silently lost or changed: any committed state can be foun
 | v0.4.0 covers #6, #4, #11, #10 and #65 | Roadmap M3 chain; #8 and #9 wait on #5 and #14 | — Pending |
 | #87 and #91 added to v0.4.0 | Partly done issues are selected too; both have tested draft PRs to finish | — Pending |
 | #71 added to v0.4.0 | Close to done, and merge and rebase affect the mirror | — Pending |
-| PR #90 is finished in another session | Avoids two sessions changing the same branches | — Pending |
+| PR #90 is finished in another session | Avoids two sessions changing the same branches | ✓ Merged, released in v0.3.2 |
 | Binary merges: patch the pinned Jujutsu to report a conflict on NUL bytes | Covers merge, rebase and revert; uses the patch method from PR #90 | — Pending |
 | Rename/delete and rename/rename are real conflicts | Matches Git; a deletion must not be lost silently | — Pending |
 | Local rewrites are allowed; publishing and mirroring are guarded | Matches Git | — Pending |
-| Projected workspaces open conflicted commits and show markers | Matches Git; must be proven practical in phase 1 | — Pending |
+| Projected workspaces open conflicted commits and show markers | Matches Git; must be proven practical in phase 1 | Practical for a fixed read-only mount; Phase 3 proves the rest |
 | Features Jujutsu cannot store are tracked in #95 to #101 | Only the permissions warning from #95 is in v0.4.0 | — Pending |
 | Rename conflicts cover unchanged content only in v0.4.0 | Keeps merge work smaller; no content is lost; #100 tracks the rest | — Pending |
-| Phase 6 (licenses) runs first | The published v0.3.0 package lacks three license texts | — Pending |
+| Phase 6 (licenses) runs first | The published v0.3.0 package lacks three license texts | ✓ Released in v0.3.1 |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |
 
 ## Evolution
@@ -108,4 +109,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2027-01-01 after starting milestone v0.4.0*
+*Last updated: 2027-01-01 after Phase 1*

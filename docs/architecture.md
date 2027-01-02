@@ -185,7 +185,7 @@ Use GitFlow and component contract fixtures:
 - `tests/git_import_fixture.sh`, `tests/git_import_corpus.sh`, `tests/git_export_roundtrip.sh` qualify exact captured history, Git round-trip refusal/compatibility and real historical FUSE bytes; `tests/bootstrap.sh` checks offline setup refusal and real clean workspace build is separate.
 - Unit tests plus actual cross-process signed-proposal checkpoint fixture cover strict wire parsing, OpenSSH signature, policy and durable local checkpoint behavior. Full deployment/authorization/crash gates remain open.
 
-The initial application format uses the pinned SimpleBackend, with commit/operation state persisted separately. Future adapter work explicitly inventories and versions API and migration contracts ([#6](https://github.com/o2alexanderfedin/slicevcs/issues/6), [#2](https://github.com/o2alexanderfedin/slicevcs/issues/2), [#3](https://github.com/o2alexanderfedin/slicevcs/issues/3)). Avoid uncoordinated changes to SliceFS itself.
+The initial application format uses the pinned SimpleBackend, with commit/operation state persisted separately. Future adapter work explicitly inventories and versions API and migration contracts ([#6](https://github.com/o2alexanderfedin/slicevcs/issues/6), [#2](https://github.com/o2alexanderfedin/slicevcs/issues/2), [#3](https://github.com/o2alexanderfedin/slicevcs/issues/3)). Avoid uncoordinated changes to SliceFS itself. The rules and the saved format table are in the [storage and VCS contract](design/storage-and-vcs-contract.md).
 
 ## View 4 — physical (deployment, storage and security)
 

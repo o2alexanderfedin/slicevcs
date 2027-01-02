@@ -443,7 +443,7 @@ impl Projection {
     }
     pub fn chunks(&self) -> io::Result<&chunk_store::ChunkStore> {
         self.store.backend_impl::<SliceBackend>()
-            .map(|b| b.chunks.as_ref())
+            .and_then(SliceBackend::chunks)
             .ok_or_else(|| unsupported("not the SliceFS content backend"))
     }
     pub fn reader(&self, id: &FileId) -> io::Result<content::Reader> {
@@ -532,5 +532,30 @@ mod tests {
             assert!(validate_edit_path(RepoPath::from_internal_string(path).unwrap()).is_err(),"{path}");
         }
         assert!(validate_edit_path(RepoPath::from_internal_string("src/new.bin").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn refuses_unknown_state_version_and_fields() {
+        let directory=tempfile::tempdir().unwrap();
+        let path=directory.path().join(STATE);
+        let mut state=State {version:1,tree:"aaa".into(),operation:"bbb".into(),workspace:"test".into(),overlay:None};
+        save_state(directory.path(),&state).unwrap();
+        assert!(read_state(directory.path()).is_ok());
+        let valid=fs::read(&path).unwrap();
+        for version in [0,3] {
+            state.version=version;
+            save_state(directory.path(),&state).unwrap();
+            let before=fs::read(&path).unwrap();
+            let error=read_state(directory.path()).unwrap_err().to_string();
+            assert!(error.contains("invalid projection state"),"{version}: {error}");
+            assert_eq!(fs::read(&path).unwrap(),before);
+        }
+        let mut extra:serde_json::Value=serde_json::from_slice(&valid).unwrap();
+        extra["future"]=serde_json::json!(1);
+        let before=serde_json::to_vec(&extra).unwrap();
+        fs::write(&path,&before).unwrap();
+        let error=read_state(directory.path()).unwrap_err().to_string();
+        assert!(error.contains("unknown field `future`"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),before);
     }
 }

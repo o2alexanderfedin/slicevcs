@@ -4,7 +4,6 @@
 //! automatic truncation/migration. Pre-alpha only.
 use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Seek,SeekFrom,Write},path::{Path,PathBuf},sync::Mutex};
 use jj_core::{backend::{Tree,TreeId},content_hash::blake2b_hash,object_id::ObjectId};
-use chunk_store::ChunkStore;
 const MAGIC:&[u8]=b"SVCS-TREE-ARENA-INDEX-V2\n";
 const PACK_MAGIC:&[u8]=b"SVCS-TREE-ARENA-DATA-V2\n";
 const RECORD:usize=64+8+8+16;
@@ -93,11 +92,11 @@ impl PackedTrees{
         data.seek(SeekFrom::Start(location.offset))?;data.read_exact(&mut bytes)?;
         crate::gitlink_tree::decode_packed(&bytes,id)
     }
-    pub(crate) fn read(&self,_chunks:&ChunkStore,id:&TreeId)->io::Result<Tree>{
+    pub(crate) fn read(&self,id:&TreeId)->io::Result<Tree>{
         let loc=self.lookup(&tree_key(id)?)?.ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"native packed tree not indexed"))?;
         Self::read_at(&mut File::open(&self.data)?,loc,id)
     }
-    pub(crate) fn write(&self,_chunks:&ChunkStore,tree:&Tree)->io::Result<TreeId>{
+    pub(crate) fn write(&self,tree:&Tree)->io::Result<TreeId>{
         let id=crate::gitlink_tree::id_for(tree);
         let id_bytes=tree_key(&id)?;
         if let Some(loc)=self.lookup(&id_bytes)?{
@@ -138,19 +137,18 @@ mod tests{
     #[test]
     fn immutable_roundtrip_reopen_and_incomplete_index(){
         let t=tempfile::tempdir().unwrap();
-        let chunks=ChunkStore::open(&t.path().join("chunks"),chunk_store::Options::default()).unwrap();
         let a=PackedTrees::init(t.path()).unwrap();
         let b=PackedTrees::load(t.path()).unwrap();
         let ta=tree(9);let tb=tree(10);
-        let id=a.write(&chunks,&ta).unwrap();
-        assert_eq!(b.read(&chunks,&id).unwrap(),ta);
-        assert_eq!(b.write(&chunks,&ta).unwrap(),id);
-        let id2=b.write(&chunks,&tb).unwrap();
-        assert_eq!(a.read(&chunks,&id2).unwrap(),tb);
+        let id=a.write(&ta).unwrap();
+        assert_eq!(b.read(&id).unwrap(),ta);
+        assert_eq!(b.write(&ta).unwrap(),id);
+        let id2=b.write(&tb).unwrap();
+        assert_eq!(a.read(&id2).unwrap(),tb);
         assert_eq!(fs::metadata(t.path().join(INDEX)).unwrap().len(),MAGIC.len() as u64+2*RECORD as u64);
         let r=PackedTrees::load(t.path()).unwrap();
-        assert_eq!(r.read(&chunks,&id).unwrap(),ta);
-        assert_eq!(r.read(&chunks,&id2).unwrap(),tb);
+        assert_eq!(r.read(&id).unwrap(),ta);
+        assert_eq!(r.read(&id2).unwrap(),tb);
         drop(r);drop(a);drop(b);
         let mut f=OpenOptions::new().append(true).open(t.path().join(INDEX)).unwrap();
         f.write_all(b"incomplete").unwrap();f.sync_all().unwrap();
@@ -174,11 +172,10 @@ mod tests{
         let Some(root)=std::env::var_os("SLICEVCS_ARENA_TEST_ROOT") else{return};
         let root=PathBuf::from(root);
         let start:u8=std::env::var("SLICEVCS_ARENA_TEST_START").unwrap().parse().unwrap();
-        let chunks=ChunkStore::open(&root.join(format!("child-chunks-{start}")),chunk_store::Options::default()).unwrap();
         let a=PackedTrees::load(&root).unwrap();
         for n in start..start+20{
-            let t=tree(n);let id=a.write(&chunks,&t).unwrap();
-            assert_eq!(a.read(&chunks,&id).unwrap(),t);
+            let t=tree(n);let id=a.write(&t).unwrap();
+            assert_eq!(a.read(&id).unwrap(),t);
         }
     }
     #[test]
@@ -195,28 +192,45 @@ mod tests{
         assert!(a.wait().unwrap().success());
         assert!(b.wait().unwrap().success());
         let arena=PackedTrees::load(d.path()).unwrap();
-        let chunks=ChunkStore::open(&d.path().join("verify-chunks"),chunk_store::Options::default()).unwrap();
         assert_eq!(arena.cache.lock().unwrap().entries.len(),30);
         for n in 10..40{
             let t=tree(n);let id=crate::gitlink_tree::id_for(&t);
-            assert_eq!(arena.read(&chunks,&id).unwrap(),t);
+            assert_eq!(arena.read(&id).unwrap(),t);
         }
     }
     #[test]
     fn orphan_suffix_is_retained_and_truncated_data_is_rejected(){
         let d=tempfile::tempdir().unwrap();
-        let chunks=ChunkStore::open(&d.path().join("chunks"),chunk_store::Options::default()).unwrap();
         let a=PackedTrees::init(d.path()).unwrap();
-        let one=tree(1);let id=a.write(&chunks,&one).unwrap();
+        let one=tree(1);let id=a.write(&one).unwrap();
         let mut data=OpenOptions::new().append(true).open(d.path().join(DATA)).unwrap();
         data.write_all(b"unindexed suffix").unwrap();data.sync_all().unwrap();drop(data);
         let b=PackedTrees::load(d.path()).unwrap();
-        assert_eq!(b.read(&chunks,&id).unwrap(),one);
-        let two=tree(2);let id2=b.write(&chunks,&two).unwrap();
-        assert_eq!(a.read(&chunks,&id2).unwrap(),two);
+        assert_eq!(b.read(&id).unwrap(),one);
+        let two=tree(2);let id2=b.write(&two).unwrap();
+        assert_eq!(a.read(&id2).unwrap(),two);
         let data=OpenOptions::new().write(true).open(d.path().join(DATA)).unwrap();
         data.set_len(PACK_MAGIC.len() as u64).unwrap();data.sync_all().unwrap();
         assert!(PackedTrees::load(d.path()).is_err());
-        assert!(a.read(&chunks,&id).is_err());
+        assert!(a.read(&id).is_err());
+    }
+    #[test]
+    fn refuses_unknown_arena_magic(){
+        let d=tempfile::tempdir().unwrap();
+        let one=tree(1);
+        let id=PackedTrees::init(d.path()).unwrap().write(&one).unwrap();
+        for (name,magic) in [(INDEX,MAGIC),(DATA,PACK_MAGIC)]{
+            let path=d.path().join(name);
+            let valid=fs::read(&path).unwrap();
+            assert_eq!(PackedTrees::load(d.path()).unwrap().read(&id).unwrap(),one);
+            // The digit before the newline: V2 becomes V3.
+            let mut unknown=valid.clone();unknown[magic.len()-2]=b'3';
+            fs::write(&path,&unknown).unwrap();
+            let error=PackedTrees::load(d.path()).err().unwrap().to_string();
+            assert!(error.contains("unknown tree arena file format"),"{name}: {error}");
+            assert_eq!(fs::read(&path).unwrap(),unknown);
+            fs::write(&path,&valid).unwrap();
+        }
+        assert!(PackedTrees::load(d.path()).is_ok());
     }
 }

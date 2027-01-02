@@ -330,4 +330,28 @@ mod tests {
         assert!(DurableGuardedRef::initialize(root.join("slot"), authority(2), scope(), trust(root), &session(2)).is_err());
         println!("DURABLE_SIGNED_PROPOSAL_PASS");
     }
+
+    #[test]
+    fn refuses_unknown_checkpoint_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(Command::new(SSH).args(["-q","-t","ed25519","-N","","-f"])
+            .arg(root.join("key")).status().unwrap().success());
+        let pubkey = fs::read_to_string(root.join("key.pub")).unwrap();
+        fs::write(root.join("allowed_signers"), format!("{ACTOR} {pubkey}")).unwrap();
+        DurableGuardedRef::initialize(root.join("slot"), authority(1), scope(), trust(root), &session(1)).unwrap();
+        let path = root.join("slot").join(STATE);
+        let valid = fs::read(&path).unwrap();
+        let mut record: Record = serde_json::from_slice(&valid).unwrap();
+        // `Rejected` has no text, so first show that a rewrite alone is accepted.
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(reopen(root, 1).is_ok());
+        record.version = 2;
+        let unknown = serde_json::to_vec(&record).unwrap();
+        fs::write(&path, &unknown).unwrap();
+        assert!(reopen(root, 1).is_err());
+        assert_eq!(fs::read(&path).unwrap(), unknown);
+        fs::write(&path, &valid).unwrap();
+        assert!(reopen(root, 1).is_ok());
+    }
 }

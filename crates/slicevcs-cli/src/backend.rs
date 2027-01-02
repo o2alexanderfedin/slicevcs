@@ -24,9 +24,57 @@ fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError
     BackendError::Other(e.into())
 }
 
+// The backend reads and writes file content only through these three traits.
+pub(crate) trait Content: Send + Sync {
+    fn writer(&self) -> Box<dyn ContentWriter + '_>;
+    fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>>;
+    // None for content that is not in a chunk store.
+    fn chunk_store(&self) -> Option<&ChunkStore> { None }
+}
+pub(crate) trait ContentWriter: Send {
+    fn push(&mut self, data: &[u8]) -> io::Result<()>;
+    // The content is durable when its ID is returned.
+    fn finish(self: Box<Self>) -> io::Result<[u8; 33]>;
+}
+pub(crate) trait ContentReader: Send {
+    fn len(&self) -> u64;
+    fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>>;
+}
+
+struct SliceContent(Arc<ChunkStore>);
+impl Content for SliceContent {
+    fn writer(&self) -> Box<dyn ContentWriter + '_> {
+        Box::new(SliceWriter { stream: content::Stream::default(), chunks: &self.0 })
+    }
+    fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>> {
+        let reader = content::Reader::open(&self.0, &ObjectKey(key))?;
+        Ok(Box::new(SliceReader { chunks: self.0.clone(), reader }))
+    }
+    fn chunk_store(&self) -> Option<&ChunkStore> { Some(&self.0) }
+}
+struct SliceWriter<'a> { stream: content::Stream, chunks: &'a ChunkStore }
+impl ContentWriter for SliceWriter<'_> {
+    fn push(&mut self, data: &[u8]) -> io::Result<()> { self.stream.push(self.chunks, data) }
+    fn finish(self: Box<Self>) -> io::Result<[u8; 33]> {
+        let Self { stream, chunks } = *self;
+        let key = stream.finish(chunks)?;
+        // Do not let the Jujutsu tree reference a file until all chunks and
+        // manifest writes have been durably flushed.
+        chunks.sync().map_err(io::Error::other)?;
+        Ok(key.0)
+    }
+}
+struct SliceReader { chunks: Arc<ChunkStore>, reader: content::Reader }
+impl ContentReader for SliceReader {
+    fn len(&self) -> u64 { self.reader.len() }
+    fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
+        self.reader.read(&self.chunks, offset, count)
+    }
+}
+
 pub(crate) struct SliceBackend {
     meta: SimpleBackend,
-    pub(crate) chunks: Arc<ChunkStore>,
+    content: Arc<dyn Content>,
     path: PathBuf,
     packed: Option<crate::packed_trees::PackedTrees>,
     // Keep the lease after the chunk store, and share with detached read streams.
@@ -56,7 +104,7 @@ impl SliceBackend {
         if attached.is_some() {crate::store_format::publish_pooled(path,packed_mode)}
         else if packed_mode {crate::store_format::publish_packed(path)}
         else {crate::store_format::publish(path)}.map_err(BackendInitError::new)?;
-        Ok(Self { meta, chunks: Arc::new(chunks), path: path.to_owned(),packed,
+        Ok(Self { meta, content: Arc::new(SliceContent(Arc::new(chunks))), path: path.to_owned(),packed,
             pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Before publishing a local overlay root, flush each newly referenced
@@ -85,7 +133,7 @@ impl SliceBackend {
         let packed=if mode.packed{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
         let chunk_path=attached.as_ref().map(|p|p.chunks.clone()).unwrap_or_else(||path.join("slice-chunks"));
         let chunks = ChunkStore::open(&chunk_path, Options::default()).map_err(BackendLoadError::new)?;
-        Ok(Self { meta: SimpleBackend::load(path), chunks: Arc::new(chunks), path: path.to_owned(),packed,
+        Ok(Self { meta: SimpleBackend::load(path), content: Arc::new(SliceContent(Arc::new(chunks))), path: path.to_owned(),packed,
             pool_guard:attached.map(|p|Arc::new(p.guard)), readonly:false, _reader_scratch:None, _mirror_pin:None })
     }
     // Never registered as the generic JJ backend factory. Only explicitly
@@ -101,7 +149,7 @@ impl SliceBackend {
         let chunks=ChunkStore::read_only_dir(&open.chunks,Options{
             scratch:Some(scratch.path().to_owned()),..Options::default()
         }).map_err(BackendLoadError::new)?;
-        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+        Ok(Self{meta:SimpleBackend::load(path),content:Arc::new(SliceContent(Arc::new(chunks))),path:path.to_owned(),packed,
             pool_guard:Some(Arc::new(open.guard)),readonly:true,_reader_scratch:Some(scratch),_mirror_pin:None})
     }
     // Independent pack snapshot for a background projection prerequisite.
@@ -123,7 +171,7 @@ impl SliceBackend {
         let packed=if packed_mode{Some(crate::packed_trees::PackedTrees::load(path).map_err(BackendLoadError::new)?)}else{None};
         let chunks=ChunkStore::read_only_dir(&pin.depot,Options{scratch:Some(pin.scratch.clone()),..Options::default()})
             .map_err(BackendLoadError::new)?;
-        Ok(Self{meta:SimpleBackend::load(path),chunks:Arc::new(chunks),path:path.to_owned(),packed,
+        Ok(Self{meta:SimpleBackend::load(path),content:Arc::new(SliceContent(Arc::new(chunks))),path:path.to_owned(),packed,
             pool_guard:None,readonly:true,_reader_scratch:None,_mirror_pin:Some(pin)})
     }
     /// Standalone workspaces permit external CLI staging while mounted. A
@@ -132,6 +180,8 @@ impl SliceBackend {
     pub(crate) fn standalone_chunk_path(&self) -> Option<PathBuf> {
         (!self.readonly && self.pool_guard.is_none()).then(|| self.path.join("slice-chunks"))
     }
+    // Projection refresh and retention need the chunk store itself.
+    pub(crate) fn chunks(&self) -> Option<&ChunkStore> { self.content.chunk_store() }
     fn ensure_writable(&self)->BackendResult<()> {
         if self.readonly {Err(BackendError::Unsupported("immutable pooled view cannot write".into()))}else{Ok(())}
     }
@@ -140,8 +190,7 @@ impl SliceBackend {
 // Bounded synchronous reads adapted to futures for the local proof. Production
 // needs a bounded blocking executor and lease renewal; do not claim async scalability.
 struct StreamReader {
-    chunks: Arc<ChunkStore>,
-    reader: content::Reader,
+    reader: Box<dyn ContentReader>,
     offset: u64,
     _pool_guard: Option<Arc<crate::pool::PoolLease>>,
     _reader_scratch: Option<Arc<tempfile::TempDir>>,
@@ -151,7 +200,7 @@ impl io::Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let n = (out.len().min(1024 * 1024) as u64).min(self.reader.len().saturating_sub(self.offset)) as usize;
         if n == 0 { return Ok(0); }
-        let bytes = self.reader.read(&self.chunks, self.offset, n)?;
+        let bytes = self.reader.read_at(self.offset, n)?;
         if bytes.len() != n {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short SliceFS read"));
         }
@@ -176,24 +225,21 @@ impl Backend for SliceBackend {
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
-        let reader = content::Reader::open(&self.chunks, &ObjectKey(bytes))
+        let reader = self.content.reader(bytes)
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
-        Ok(Box::pin(AllowStdIo::new(StreamReader { chunks: self.chunks.clone(), reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
+        Ok(Box::pin(AllowStdIo::new(StreamReader { reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
     }
     async fn write_file(&self, _path: &RepoPath, input: &mut (dyn AsyncRead + Send + Unpin)) -> BackendResult<FileId> {
         self.ensure_writable()?;
-        let mut stream = content::Stream::default();
+        let mut writer = self.content.writer();
         let mut buf = vec![0; 64 * 1024];
         loop {
             let n = input.read(&mut buf).await.map_err(other)?;
             if n == 0 { break; }
-            stream.push(&self.chunks, &buf[..n]).map_err(other)?;
+            writer.push(&buf[..n]).map_err(other)?;
         }
-        let key = stream.finish(&self.chunks).map_err(other)?;
-        // Do not let the Jujutsu tree reference a file until all chunks and
-        // manifest writes have been durably flushed.
-        self.chunks.sync().map_err(other)?;
-        Ok(FileId::from_bytes(&key.0))
+        let key = writer.finish().map_err(other)?;
+        Ok(FileId::from_bytes(&key))
     }
 
     async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> { self.meta.read_symlink(p,id).await }
@@ -205,7 +251,7 @@ impl Backend for SliceBackend {
         if let Some(packed)=&self.packed {
             // SimpleBackend initialization publishes the canonical empty tree.
             if id==self.meta.empty_tree_id(){return self.meta.read_tree(p,id).await;}
-            return packed.read(&self.chunks,id).map_err(other);
+            return packed.read(id).map_err(other);
         }
         if let Some(tree) = crate::gitlink_tree::read(&self.path, id).map_err(other)? { return Ok(tree); }
         self.meta.read_tree(p,id).await
@@ -214,7 +260,7 @@ impl Backend for SliceBackend {
         self.ensure_writable()?;
         if let Some(packed)=&self.packed {
             if t.is_empty(){return Ok(self.meta.empty_tree_id().clone());}
-            return packed.write(&self.chunks,t).map_err(other);
+            return packed.write(t).map_err(other);
         }
         if crate::gitlink_tree::contains_gitlink(t) { return crate::gitlink_tree::write(&self.path, t).map_err(other); }
         self.meta.write_tree(p,t).await
@@ -264,4 +310,218 @@ mod readonly_pool_tests {
         assert_eq!(recovered.as_slice(),bytes);drop(read);
         assert!(SliceBackend::load(&path).is_ok());
     }
+}
+
+// One contract for every content store: a fake in memory, and SliceFS in each
+// store format.
+#[cfg(test)]
+mod content_contract {
+    use super::*;
+    use std::{collections::HashSet, sync::Mutex};
+    use futures::executor::block_on;
+    use jj_lib::{backend::{MillisSinceEpoch, Signature, Timestamp, TreeValue}, merge::Merge,
+        repo_path::RepoPathComponentBuf};
+
+    // Keeps content in memory. A key holds the index of the first equal block.
+    #[derive(Default)]
+    struct FakeContent(Mutex<Vec<Arc<[u8]>>>);
+    fn fake_key(index: usize) -> [u8; 33] {
+        let mut key = [0; 33];
+        key[..8].copy_from_slice(&(index as u64).to_le_bytes());
+        key
+    }
+    impl Content for FakeContent {
+        fn writer(&self) -> Box<dyn ContentWriter + '_> {
+            Box::new(FakeWriter { store: self, bytes: Vec::new() })
+        }
+        fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>> {
+            let blocks = self.0.lock().unwrap();
+            let index = (0..blocks.len()).find(|&index| fake_key(index) == key)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such content"))?;
+            Ok(Box::new(FakeReader(blocks[index].clone())))
+        }
+    }
+    struct FakeWriter<'a> { store: &'a FakeContent, bytes: Vec<u8> }
+    impl ContentWriter for FakeWriter<'_> {
+        fn push(&mut self, data: &[u8]) -> io::Result<()> {
+            self.bytes.extend_from_slice(data);
+            Ok(())
+        }
+        fn finish(self: Box<Self>) -> io::Result<[u8; 33]> {
+            let Self { store, bytes } = *self;
+            let mut blocks = store.0.lock().unwrap();
+            let found = blocks.iter().position(|block| block[..] == bytes[..]);
+            let index = found.unwrap_or_else(|| {
+                blocks.push(bytes.into());
+                blocks.len() - 1
+            });
+            Ok(fake_key(index))
+        }
+    }
+    struct FakeReader(Arc<[u8]>);
+    impl ContentReader for FakeReader {
+        fn len(&self) -> u64 { self.0.len() as u64 }
+        fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>> {
+            let start = (offset as usize).min(self.0.len());
+            let end = start.saturating_add(count).min(self.0.len());
+            Ok(self.0[start..end].to_vec())
+        }
+    }
+    impl SliceBackend {
+        // As `init`, but with the given content and no pool.
+        fn with_content(path: &Path, packed_mode: bool, content: Arc<dyn Content>) -> Self {
+            let meta = SimpleBackend::init(path);
+            let packed = packed_mode.then(|| crate::packed_trees::PackedTrees::init(path).unwrap());
+            Self { meta, content, path: path.to_owned(), packed,
+                pool_guard: None, readonly: false, _reader_scratch: None, _mirror_pin: None }
+        }
+    }
+
+    const TARGET: &str = "sub/inner";
+    type FileReader = Pin<Box<dyn AsyncRead + Send>>;
+    fn open(backend: &dyn Backend, id: &FileId) -> BackendResult<FileReader> {
+        block_on(backend.read_file(RepoPath::root(), id))
+    }
+    fn read_all(mut reader: FileReader) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        block_on(reader.read_to_end(&mut bytes)).unwrap();
+        bytes
+    }
+    fn write(backend: &dyn Backend, bytes: &[u8]) -> FileId {
+        let mut input = futures::io::Cursor::new(bytes);
+        block_on(backend.write_file(RepoPath::root(), &mut input)).unwrap()
+    }
+    // Bytes that do not compress. A length always gives the same bytes.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ len as u64;
+        (0..len).map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        }).collect()
+    }
+
+    // What the suite saved, to read it again later.
+    struct Saved {
+        files: Vec<(FileId, Vec<u8>)>,
+        trees: Vec<(TreeId, Tree)>,
+        symlink: SymlinkId,
+        commit: (CommitId, Commit),
+    }
+    fn check_saved(backend: &dyn Backend, saved: &Saved) {
+        for (id, bytes) in &saved.files {
+            assert!(read_all(open(backend, id).unwrap()) == *bytes, "file of {} bytes", bytes.len());
+        }
+        for (id, tree) in &saved.trees {
+            assert_eq!(block_on(backend.read_tree(RepoPath::root(), id)).unwrap(), *tree);
+        }
+        assert_eq!(block_on(backend.read_symlink(RepoPath::root(), &saved.symlink)).unwrap(), TARGET);
+        let (id, commit) = &saved.commit;
+        assert_eq!(block_on(backend.read_commit(id)).unwrap(), *commit);
+    }
+
+    // File IDs are compared only inside `backend`, because SimpleBackend makes
+    // other file IDs. All other IDs must be equal to those of SimpleBackend.
+    fn suite(backend: &dyn Backend) -> Saved {
+        let mut contents: Vec<_> = [0, 1, 64 * 1024 + 1, 1024 * 1024 + 1, 3 * 1024 * 1024]
+            .into_iter().map(noise).collect();
+        let mut changed = contents[2].clone();
+        *changed.last_mut().unwrap() ^= 1;
+        contents.push(changed);
+        let files: Vec<(FileId, Vec<u8>)> = contents.into_iter().map(|bytes| {
+            let id = write(backend, &bytes);
+            assert_eq!(write(backend, &bytes), id, "same bytes");
+            (id, bytes)
+        }).collect();
+        let ids = files.iter().map(|(id, _)| id).collect::<HashSet<_>>().len();
+        assert_eq!(ids, files.len(), "different bytes");
+
+        // A well-formed ID that no content has.
+        let mut unknown = files[2].0.to_bytes();
+        unknown[32] ^= 1;
+        assert!(matches!(open(backend, &FileId::new(unknown)), Err(BackendError::ReadFile { .. })));
+        assert!(matches!(open(backend, &FileId::from_bytes(&[0; 32])),
+            Err(BackendError::InvalidHashLength { expected: 33, actual: 32, .. })));
+
+        let reference_dir = tempfile::tempdir().unwrap();
+        let reference = SimpleBackend::init(reference_dir.path());
+        let save_tree = |entries: Vec<(&str, TreeValue)>| {
+            let tree = Tree::from_sorted_entries(entries.into_iter()
+                .map(|(name, value)| (RepoPathComponentBuf::new(name.to_owned()).unwrap(), value))
+                .collect());
+            let id = block_on(backend.write_tree(RepoPath::root(), &tree)).unwrap();
+            assert_eq!(id, block_on(reference.write_tree(RepoPath::root(), &tree)).unwrap());
+            (id, tree)
+        };
+        let file = |index: usize, executable| TreeValue::File {
+            id: files[index].0.clone(), executable, copy_id: CopyId::placeholder() };
+        let empty = save_tree(vec![]);
+        assert_eq!(&empty.0, backend.empty_tree_id());
+        let symlink = block_on(backend.write_symlink(RepoPath::root(), TARGET)).unwrap();
+        assert_eq!(symlink, block_on(reference.write_symlink(RepoPath::root(), TARGET)).unwrap());
+        let sub = save_tree(vec![("inner", file(4, true))]);
+        let root = save_tree(vec![
+            ("a", file(1, false)),
+            ("link", TreeValue::Symlink(symlink.clone())),
+            ("sub", TreeValue::Tree(sub.0.clone())),
+        ]);
+
+        let signature = Signature { name: "contract".into(), email: "contract".into(),
+            timestamp: Timestamp { timestamp: MillisSinceEpoch(1000), tz_offset: 0 } };
+        let commit = Commit {
+            parents: vec![backend.root_commit_id().clone()], predecessors: vec![],
+            root_tree: Merge::resolved(root.0.clone()), conflict_labels: Merge::resolved(String::new()),
+            change_id: ChangeId::from_bytes(&[7; 16]), description: "contract".into(),
+            author: signature.clone(), committer: signature, secure_sig: None,
+        };
+        let (id, written) = block_on(backend.write_commit(commit.clone(), None)).unwrap();
+        assert_eq!(written, commit);
+        assert_eq!(id, block_on(reference.write_commit(commit, None)).unwrap().0);
+
+        let saved = Saved { files, trees: vec![empty, sub, root], symlink, commit: (id, written) };
+        check_saved(backend, &saved);
+        saved
+    }
+    // Run the suite, then read the largest file with the backend gone.
+    fn run(backend: SliceBackend) -> Saved {
+        let saved = suite(&backend);
+        let (id, bytes) = &saved.files[4];
+        let reader = open(&backend, id).unwrap();
+        drop(backend);
+        assert!(read_all(reader) == *bytes, "read after the backend is dropped");
+        saved
+    }
+    fn fake(packed: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        run(SliceBackend::with_content(dir.path(), packed, Arc::new(FakeContent::default())));
+    }
+    // A real store, read again after it is opened a second time.
+    fn slicefs_store(packed: bool, pooled: bool, version: u32) {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = temp.path().join("pool");
+        if pooled { crate::pool::create(&pool).unwrap(); }
+        let store = temp.path().join("a/.jj/repo/store");
+        std::fs::create_dir_all(&store).unwrap();
+        let backend = SliceBackend::init_with_pool(&store, packed, pooled.then_some(pool.as_path())).unwrap();
+        let marker = std::fs::read_to_string(store.join("slicevcs-format")).unwrap();
+        assert!(marker.contains(&format!("\nversion={version}\n")), "{marker}");
+        let saved = run(backend);
+        check_saved(&SliceBackend::load(&store).unwrap(), &saved);
+    }
+
+    #[test]
+    fn fake_plain() { fake(false) }
+    #[test]
+    fn fake_packed() { fake(true) }
+    #[test]
+    fn slicefs_format_1() { slicefs_store(false, false, 1) }
+    #[test]
+    fn slicefs_format_4() { slicefs_store(true, false, 4) }
+    #[cfg(unix)]
+    #[test]
+    fn slicefs_format_5() { slicefs_store(false, true, 5) }
+    #[cfg(unix)]
+    #[test]
+    fn slicefs_format_6() { slicefs_store(true, true, 6) }
 }

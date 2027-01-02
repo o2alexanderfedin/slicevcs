@@ -233,4 +233,22 @@ mod tests {
         fs::write(path,bytes).unwrap();
         assert!(read(t.path(),&id).is_err());
     }
+    #[test]
+    fn refuses_unknown_extended_tree_magic() {
+        let t=tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("trees")).unwrap();
+        let tree=Tree::from_sorted_entries(vec![
+            (RepoPathComponentBuf::new("submodule".to_owned()).unwrap(),TreeValue::GitSubmodule(CommitId::from_bytes(&[0x42;20]))),
+        ]);
+        let id=write(t.path(),&tree).unwrap();
+        assert_eq!(read(t.path(),&id).unwrap(),Some(tree));
+        let path=t.path().join("trees").join(id.hex());
+        // The first byte stays 0xff. The name now ends in V2, which is unknown.
+        let mut bytes=fs::read(&path).unwrap();
+        bytes[MAGIC.len()-2]=b'2';
+        fs::write(&path,&bytes).unwrap();
+        let error=read(t.path(),&id).unwrap_err().to_string();
+        assert!(error.contains("unknown extended tree format"),"{error}");
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+    }
 }

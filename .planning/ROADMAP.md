@@ -14,12 +14,12 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
 - Integer phases (1, 2, 3): Planned milestone work
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
-- [ ] **Phase 1: Contract** - Written rules, contract tests, hosted Rust tests and real Linux runs of the risky cases (#6)
+- [x] **Phase 1: Contract** - Written rules, contract tests, hosted Rust tests and real Linux runs of the risky cases (#6) (completed 2027-01-01)
 - [ ] **Phase 2: Status and diff** - Renames, tree diff, path history and a warning for permissions that cannot be restored (#4, part of #95)
 - [ ] **Phase 3: Merge** - Deterministic three-way merge with explicit conflicts, also in projected workspaces (#11)
 - [ ] **Phase 4: Rewrite and recovery** - Rebase, duplicate, revert and undo with no lost history (#10)
 - [ ] **Phase 5: Git mirror** - The mirror stays correct after merge, rewrite and undo, and its cost is measured (#71)
-- [ ] **Phase 6: Licenses** - Every third-party crate in a release package has its license notice (#65)
+- [x] **Phase 6: Licenses** - Every third-party crate in a release package has its license notice (#65)
 
 ## Phase Details
 
@@ -33,7 +33,16 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
   3. A contributor can read one decision record with the rules for revision, workspace, conflict (including conflicted ancestors), publication and durability, what the file model cannot store, and the failure, migration and rollback rule for every store and workspace state format (CONT-03, CONT-06)
   4. A contributor can run the contract tests against a fake content store and against the pinned SliceFS on store formats 1, 4, 5 and 6, and they pass (CONT-04)
   5. A user who opens an unknown or incompatible store gets a clear refusal, and the store is unchanged (CONT-05)
-**Plans**: TBD
+**Plans**: 7/7 plans complete, one per wave (they share one branch, and a new push cancels older hosted runs)
+
+Plans:
+- [x] 01-01-PLAN.md — Hosted Rust tests and a first contract script on real FUSE, with a draft PR
+- [x] 01-02-PLAN.md — Conflict marker prototype: yes or no, on an experiment branch
+- [x] 01-03-PLAN.md — Four risky cases and five merge cases on Linux, with saved results
+- [x] 01-04-PLAN.md — Content interface, fake store and one shared contract suite
+- [x] 01-05-PLAN.md — Unit tests for unknown versions in the readers of saved state
+- [x] 01-06-PLAN.md — Refusal of unknown stores and state through the command line, with proof that nothing changed
+- [x] 01-07-PLAN.md — Decision record with the rule for every saved format
 
 **Decision point**: If the Linux runs show that conflict markers in projected workspaces are impractical, the work returns to the user before MERG-06 or MERG-07 changes.
 
@@ -147,13 +156,13 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
 ## Progress
 
 **Execution Order:**
-Phase 6 runs first, because the published v0.3.0 package lacks three license texts. Then 1, 2, 3, 4, 5.
+Phases 6 and 1 are complete. Then 2, 3, 4, 5.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Contract | 0/TBD | Not started | - |
+| 1. Contract | 7/7 | Complete    | 2027-01-01 |
 | 2. Status and diff | 0/TBD | Not started | - |
 | 3. Merge | 0/TBD | Not started | - |
 | 4. Rewrite and recovery | 0/TBD | Not started | - |
 | 5. Git mirror | 0/TBD | Not started | - |
-| 6. Licenses | PR #102 | In review | - |
+| 6. Licenses | PR #104 | Complete (v0.3.1) | 2027-01-01 |
