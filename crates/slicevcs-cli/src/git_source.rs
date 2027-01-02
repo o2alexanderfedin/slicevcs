@@ -250,4 +250,50 @@ mod tests {
         assert_eq!(c.description,"message\n");
         assert_eq!(tag_target(format!("object {a}\ntype commit\n").as_bytes()).unwrap(),Oid::parse(&a).unwrap());
     }
+    fn git(path: &Path, args: &[&str]) {
+        let output = isolated_git().arg("--git-dir").arg(path).args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    #[test]
+    fn unsuitable_mirrors_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let init = |name: &str, args: &[&str]| {
+            let path = temp.path().join(name);
+            let output = isolated_git().args(["init", "-q", "--template="]).args(args).arg(&path).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            path
+        };
+        let good = init("good.git", &["--bare", "--object-format=sha1"]);
+        let shallow = init("shallow.git", &["--bare", "--object-format=sha1"]);
+        std::fs::write(shallow.join("shallow"), format!("{}\n", "12".repeat(20))).unwrap();
+        let empty = temp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        for (path, text) in [
+            (init("worktree", &["--object-format=sha1"]).join(".git"), "import requires a local bare Git mirror"),
+            (init("sha256.git", &["--bare", "--object-format=sha256"]), "only SHA-1 Git mirrors"),
+            (shallow, "shallow source cannot preserve all history"),
+            (empty, "Git rev-parse failed"),
+        ] {
+            let error = Mirror::open(&path).unwrap_err().to_string();
+            assert!(error.contains(text), "{}: {error}", path.display());
+        }
+        // HEAD is damaged after the checks.
+        let mirror = Mirror::open(&good).unwrap();
+        assert!(mirror.head_symbolic().unwrap().unwrap().starts_with("refs/heads/"));
+        git(&good, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        assert_eq!(mirror.head_symbolic().unwrap().as_deref(), Some("refs/heads/main"));
+        std::fs::write(good.join("HEAD"), "damaged\n").unwrap();
+        let error = mirror.head_symbolic().unwrap_err().to_string();
+        assert!(error.contains("cannot read HEAD symbolic target"), "{error}");
+    }
+    #[test]
+    fn unknown_ids_modes_and_tags_are_refused() {
+        for id in ["AB".repeat(20), "ab".repeat(19), "g0".repeat(20)] {
+            assert!(Oid::parse(&id).unwrap_err().to_string().contains("expected full lowercase SHA-1 object ID"));
+        }
+        let mut raw = b"100600 file\0".to_vec();
+        raw.extend([1; 20]);
+        assert!(parse_tree(&raw).unwrap_err().to_string().contains("unsupported Git tree entry mode"));
+        assert!(tag_target(b"type commit\n").unwrap_err().to_string().contains("missing tag target"));
+    }
 }

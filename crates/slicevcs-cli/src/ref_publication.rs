@@ -369,4 +369,88 @@ mod tests {
         assert!(check_request_id(&"x".repeat(129)).is_err());
         check_request_id("client-1.retry_2").unwrap();
     }
+
+    use crate::native_ignore_tests::{conflicted_commit, fixture};
+    use futures::executor::block_on;
+    use jj_lib::{local_working_copy::LocalWorkingCopyFactory, workspace::Workspace};
+
+    fn repository() -> (tempfile::TempDir, Workspace, Arc<ReadonlyRepo>) {
+        let temp = tempfile::tempdir().unwrap();
+        let (workspace, repo) = block_on(fixture(temp.path(), &LocalWorkingCopyFactory {}));
+        (temp, workspace, repo)
+    }
+    // Two sibling commits, in one new operation that `change` also edits.
+    fn commits(repo: &Arc<ReadonlyRepo>, change: impl FnOnce(&mut jj_lib::transaction::Transaction, [CommitId; 2]))
+        -> Arc<ReadonlyRepo> {
+        let mut tx = repo.start_transaction();
+        let ids = ["a", "b"].map(|description| {
+            let builder = tx.repo_mut().new_commit(vec![repo.store().root_commit_id().clone()], repo.store().empty_merged_tree());
+            block_on(builder.set_description(description).write()).unwrap().id().clone()
+        });
+        change(&mut tx, ids);
+        block_on(tx.commit("fixture")).unwrap()
+    }
+    // Publishes `req`. A refusal must leave the one operation head of `repo`.
+    fn refusal(loader: &RepoLoader, repo: &ReadonlyRepo, req: &Request) -> String {
+        let req = req.clone();
+        let result = block_on(publish(loader, req.name, req.expected_operation,
+            req.expected_head.unwrap_or_else(|| "absent".into()), req.target, req.request_id));
+        let heads = block_on(loader.op_heads_store().get_op_heads()).unwrap();
+        assert_eq!(heads, std::slice::from_ref(repo.operation().id()));
+        result.err().unwrap().to_string()
+    }
+
+    #[test]
+    fn conflicted_bookmark_has_no_state_and_is_not_moved() {
+        let (_temp, workspace, repo) = repository();
+        let mut target = String::new();
+        let repo = commits(&repo, |tx, [a, b]| {
+            target = a.hex();
+            let root = repo.store().root_commit_id().clone();
+            tx.repo_mut().set_local_bookmark_target(RefName::new("main"), RefTarget::from_legacy_form([root], [a, b]));
+        });
+        let text = "Bookmark target is conflicted; publication refused";
+        assert_eq!(block_on(state(workspace.repo_loader(), "main")).err().unwrap().to_string(), text);
+        let req = Request { name: "main".into(), expected_operation: repo.operation().id().hex(),
+            expected_head: None, target, request_id: "r1".into() };
+        assert_eq!(refusal(workspace.repo_loader(), &repo, &req), text);
+    }
+
+    #[test]
+    fn receipt_must_match_its_bookmark_and_operation() {
+        let (_temp, workspace, repo) = repository();
+        let receipt = |repo: &Arc<ReadonlyRepo>, parent: String, bookmark: bool| {
+            let mut req = None;
+            let repo = commits(repo, |tx, [a, _]| {
+                let request = Request { name: "main".into(), expected_operation: parent,
+                    expected_head: None, target: a.hex(), request_id: "r1".into() };
+                let target = if bookmark { RefTarget::normal(a) } else { RefTarget::absent() };
+                tx.repo_mut().set_local_bookmark_target(RefName::new("main"), target);
+                tx.set_attribute(RECEIPT_ATTRIBUTE.to_owned(), serde_json::to_string(&request).unwrap());
+                req = Some(request);
+            });
+            (repo, req.unwrap())
+        };
+        let (repo, req) = receipt(&repo, repo.operation().id().hex(), false);
+        assert_eq!(refusal(workspace.repo_loader(), &repo, &req), "Publication receipt does not match current bookmark");
+        let (repo, req) = receipt(&repo, "00".repeat(64), true);
+        assert_eq!(refusal(workspace.repo_loader(), &repo, &req), "Publication receipt does not match its operation parent");
+        // With both correct, the same request is known as published.
+        let (repo, req) = receipt(&repo, repo.operation().id().hex(), true);
+        let known = retry_at_head(&repo, &req).unwrap().unwrap();
+        assert_eq!((known.status, known.head), ("already_published", req.target));
+    }
+
+    #[test]
+    fn conflicted_commit_is_not_published() {
+        let (_temp, workspace, repo) = repository();
+        let commit = block_on(conflicted_commit(&repo));
+        let mut tx = repo.start_transaction();
+        block_on(tx.repo_mut().add_head(&commit)).unwrap();
+        let repo = block_on(tx.commit("conflict")).unwrap();
+        let req = Request { name: "main".into(), expected_operation: repo.operation().id().hex(),
+            expected_head: None, target: commit.id().hex(), request_id: "r1".into() };
+        assert_eq!(refusal(workspace.repo_loader(), &repo, &req), "Unresolved target tree cannot be published");
+        assert_eq!(block_on(state(workspace.repo_loader(), "main")).ok().unwrap().head, None);
+    }
 }

@@ -47,8 +47,8 @@ jobs:
           bash tests/bootstrap.sh 2>&1 | tee "$RUNNER_TEMP/bootstrap-offline.log"
           grep -qx BOOTSTRAP_OFFLINE_PASS "$RUNNER_TEMP/bootstrap-offline.log"
           bash scripts/bootstrap.sh --release
-          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
-          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test "$(git -C ../jj rev-parse HEAD)" = e077f8ca871b2b8deac8b8062d61792f2fd4ca7b
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = b2497edbd90d729a3182c9e4c288c99e2d118210
           test -z "$(git -C ../jj status --porcelain)"
           test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
           test -z "$(git -C ../slicefs status --porcelain)"
@@ -85,8 +85,8 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/bootstrap.sh --prepare-only
-          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
-          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test "$(git -C ../jj rev-parse HEAD)" = e077f8ca871b2b8deac8b8062d61792f2fd4ca7b
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = b2497edbd90d729a3182c9e4c288c99e2d118210
           test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
           mkdir ../unit-logs
           cargo test --locked --release -p slicevcs -- --test-threads=8 2>&1 | tee ../unit-logs/unit.log
@@ -131,8 +131,8 @@ jobs:
           grep -Fxq "source_commit=$(git rev-parse HEAD)" ../bin/provenance.txt
           grep -Fxq "source_tree=$(git rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
           grep -Fxq "cargo_lock_blob=$(git hash-object Cargo.lock)" ../bin/provenance.txt
-          grep -Fxq 'jj_commit=68d933c3a5c0ebaa6472ac73f23831ad6964f27b' ../bin/provenance.txt
-          grep -Fxq 'jj_tree=62c00ee1432232e4474be5016029d5e112c6e74e' ../bin/provenance.txt
+          grep -Fxq 'jj_commit=e077f8ca871b2b8deac8b8062d61792f2fd4ca7b' ../bin/provenance.txt
+          grep -Fxq 'jj_tree=b2497edbd90d729a3182c9e4c288c99e2d118210' ../bin/provenance.txt
           grep -Fxq 'slicefs_commit=b09850e4621a3a94cf9fba5961dbd458a0e74359' ../bin/provenance.txt
           (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs && ./slicevcs --version)
           sudo systemctl stop docker.socket docker.service

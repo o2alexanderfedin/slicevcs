@@ -673,4 +673,166 @@ mod tests{
      assert_eq!(s.name,"A Person");assert_eq!(s.timestamp.timestamp.0,123000);assert_eq!(s.timestamp.tz_offset,-450);
      assert!(signature("A <a> 123 +9999").is_err());
   }
+  use std::{path::PathBuf,process::Stdio};
+  use futures::executor::block_on;
+  use jj_lib::{local_working_copy::LocalWorkingCopyFactory,workspace::Workspace};
+
+  fn git(dir:&Path,args:&[&str],input:&[u8])->String{
+     let mut child=git_command(dir).args(["-c","user.name=Fixture","-c","user.email=fixture@example.invalid"]).args(args)
+         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+     child.stdin.take().unwrap().write_all(input).unwrap();
+     let output=child.wait_with_output().unwrap();
+     assert!(output.status.success(),"{args:?}");
+     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+  }
+  fn bare(path:&Path){
+     assert!(crate::git_source::isolated_git().args(["init","-q","--bare","--object-format=sha1","--template=","-b","main"])
+         .arg(path).status().unwrap().success());
+  }
+  // Two commits with a file, a symlink, a folder and a tag, and their import.
+  struct Imported{temp:tempfile::TempDir,source:PathBuf,workspace:Workspace,repo:Arc<ReadonlyRepo>,commits:[String;2]}
+  impl Imported{
+     fn new()->Self{
+         let temp=tempfile::tempdir().unwrap();let source=temp.path().join("source.git");bare(&source);
+         let blob=|bytes:&[u8]|git(&source,&["hash-object","-w","--stdin"],bytes);
+         let tree=|text:String|git(&source,&["mktree"],text.as_bytes());
+         let (one,two,link)=(blob(b"one\n"),blob(b"two\n"),blob(b"file.txt"));
+         let sub=tree(format!("100755 blob {one}\tinner.sh\n"));
+         let root=|file:&str|tree(format!("100644 blob {file}\tfile.txt\n120000 blob {link}\tlink\n040000 tree {sub}\tsub\n"));
+         let (first,second)=(root(&one),root(&two));
+         let base=git(&source,&["commit-tree",&first,"-m","base"],b"");
+         let tip=git(&source,&["commit-tree",&second,"-p",&base,"-m","tip"],b"");
+         git(&source,&["update-ref","refs/heads/main",&tip],b"");
+         git(&source,&["tag","-a","v1","-m","tag",&base],b"");
+         let root=temp.path().join("native");fs::create_dir(&root).unwrap();
+         let (workspace,repo)=block_on(crate::native_ignore_tests::fixture(&root,&LocalWorkingCopyFactory{}));
+         let repo=block_on(import(&Mirror::open(&source).unwrap(),repo,workspace.repo_path())).unwrap();
+         Self{temp,source,workspace,repo,commits:[base,tip]}
+     }
+     fn data(&self)->PathBuf{self.workspace.repo_path().join("store").join(STORE_DIR)}
+     fn export(&self,name:&str)->(PathBuf,Option<String>){
+         let path=self.temp.path().join(name);
+         let error=block_on(export(&self.repo,self.workspace.repo_path(),&path)).err().map(|e|e.to_string());
+         (path,error)
+     }
+     fn open_error(&self)->String{OriginalHistory::open(self.workspace.repo_path()).err().unwrap().to_string()}
+     // Runs `check` with a changed manifest, and puts the manifest back.
+     fn altered(&self,change:impl FnOnce(&mut serde_json::Value),check:impl FnOnce()){
+         let path=self.data().join("manifest.json");let valid=fs::read(&path).unwrap();
+         let mut value:serde_json::Value=serde_json::from_slice(&valid).unwrap();change(&mut value);
+         let bytes=serde_json::to_vec(&value).unwrap();fs::write(&path,&bytes).unwrap();
+         check();
+         assert_eq!(fs::read(&path).unwrap(),bytes);fs::write(&path,valid).unwrap();
+     }
+     fn exports_original(&self,name:&str){
+         let (path,error)=self.export(name);assert_eq!(error,None);
+         for name in ["refs/heads/main","refs/tags/v1","HEAD"]{
+             assert_eq!(git(&path,&["rev-parse",name],b""),git(&self.source,&["rev-parse",name],b""));
+         }
+     }
+  }
+
+  #[test]fn changed_import_data_is_refused_before_export(){
+     let i=Imported::new();let [base,tip]=&i.commits;
+     i.exports_original("good.git");
+     let refused=|text:&str|{
+         let (path,error)=i.export("refused.git");let error=error.unwrap();
+         assert!(error.contains(text),"{error}");assert!(!path.exists());
+     };
+     i.altered(|m|{m["objects"][base]["raw_offset"]=1_000_000.into();},||{
+         refused("invalid raw metadata record");
+         assert_eq!(i.open_error(),"invalid imported metadata record");
+     });
+     // Two Git commits with one native commit: the original ID is not known.
+     i.altered(|m|{m["objects"][base]["native"]=m["objects"][tip]["native"].clone();},||{
+         assert_eq!(i.open_error(),"ambiguous native-to-original Git commit identity");
+     });
+     i.altered(|m|{m["initial_native_heads"]=serde_json::json!(["not-hex"]);},||{
+         refused("invalid initial native head ID in import manifest");
+     });
+     // Imports of an earlier version have no list of initial heads.
+     i.altered(|m|{m["initial_native_heads"]=serde_json::Value::Null;},||i.exports_original("earlier.git"));
+     // These are found after Git has made the destination. It stays marked.
+     for (name,key,value,text) in [
+         ("head.git","head_symbolic","refs/heads/absent","HEAD symbolic target was not captured by import"),
+         ("name.git","refs","refs/heads/bad..name","Git check-ref-format failed"),
+     ]{
+         i.altered(|m|{if key=="refs"{m["refs"][0]["name"]=value.into();}else{m[key]=value.into();}},||{
+             let (path,error)=i.export(name);let error=error.unwrap();
+             assert!(error.contains(text),"{error}");
+             assert!(path.join("EXPORT_INCOMPLETE").exists());
+             assert_eq!(git(&path,&["for-each-ref"],b""),"");
+         });
+     }
+     let marker=i.data().join("INCOMPLETE");fs::write(&marker,b"").unwrap();
+     refused("import did not finish qualification");
+     assert_eq!(i.open_error(),"incomplete import");
+     fs::remove_file(marker).unwrap();
+     i.exports_original("last.git");
+  }
+
+  #[test]fn native_tag_and_new_source_commit_are_refused(){
+     let mut i=Imported::new();
+     let mirror=Mirror::open(&i.source).unwrap();
+     block_on(verify(&mirror,&i.repo,i.workspace.repo_path())).unwrap();
+     let [base,tip]=i.commits.clone();
+     git(&i.source,&["update-ref","refs/heads/extra",&git(&i.source,&["commit-tree",&format!("{tip}^{{tree}}"),"-p",&tip,"-m","extra"],b"")],b"");
+     let error=block_on(verify(&mirror,&i.repo,i.workspace.repo_path())).unwrap_err().to_string();
+     assert_eq!(error,"source history manifest mismatch");
+     let native=OriginalHistory::open(i.workspace.repo_path()).unwrap().unwrap().commits.into_iter()
+         .find(|(_,oid)|oid.as_str()==base).unwrap().0;
+     let mut tx=i.repo.start_transaction();
+     tx.repo_mut().set_local_tag_target(RefName::new("native-only"),RefTarget::normal(native));
+     i.repo=block_on(tx.commit("tag")).unwrap();
+     let (path,error)=i.export("refused.git");let error=error.unwrap();
+     assert!(error.contains("Native-only local refs cannot be exported")&&error.contains("native-only"),"{error}");
+     assert!(!path.exists());
+  }
+
+  #[test]fn original_commit_is_written_only_for_an_equal_native_commit(){
+     let i=Imported::new();let destination=i.temp.path().join("selected.git");bare(&destination);
+     let mut history=OriginalHistory::open(i.workspace.repo_path()).unwrap().unwrap();
+     let base=Oid::parse(&i.commits[0]).unwrap();
+     let id=history.commits.iter().find(|(_,oid)|**oid==base).unwrap().0.clone();
+     assert!(history.contains(&id));
+     let store=i.repo.store().clone();
+     let commit=store.get_commit(&id).unwrap().store_commit().as_ref().clone();
+     let mut materialize=|commit:&backend::Commit|block_on(history.materialize_commit(&store,&destination,&id,commit,&[],
+         &mut BTreeSet::new(),&mut BTreeMap::new(),&mut BTreeMap::new(),&mut None)).map_err(|e|e.to_string());
+     let changed=backend::Commit{description:"changed".into(),..commit.clone()};
+     assert_eq!(materialize(&changed).unwrap_err(),"preserved commit differs from native commit");
+     assert_eq!(git(&destination,&["count-objects"],b""),"0 objects, 0 kilobytes");
+     assert_eq!(materialize(&commit).unwrap(),base);
+     // The commit, its two trees, the file and the symlink: no other commit or tag.
+     assert!(git(&destination,&["count-objects"],b"").starts_with("5 objects"));
+     assert_eq!(git(&destination,&["ls-tree","-r",base.as_str()],b""),git(&i.source,&["ls-tree","-r",base.as_str()],b""));
+  }
+
+  #[test]fn damaged_store_paths_are_errors(){
+     let temp=tempfile::tempdir().unwrap();
+     fs::create_dir(temp.path().join("store")).unwrap();
+     assert!(OriginalHistory::open(temp.path()).unwrap().is_none());
+     fs::write(temp.path().join("store").join(STORE_DIR),b"").unwrap();
+     assert_eq!(OriginalHistory::open(temp.path()).err().unwrap().to_string(),"invalid import metadata directory");
+     // Not the same as a repository without an import.
+     fs::write(temp.path().join("file"),b"").unwrap();
+     let store=temp.path().join("other");fs::create_dir(&store).unwrap();fs::write(store.join("store"),b"").unwrap();
+     assert!(OriginalHistory::open(&store).is_err());
+  }
+
+  #[test]fn unknown_git_values_are_refused(){
+     for zone in ["+00","UTC00","+0x00"]{
+         let error=signature(&format!("A <a> 1 {zone}")).unwrap_err().to_string();
+         assert_eq!(error,"invalid Git timezone","{zone}");
+     }
+     let oid=Oid::parse(&"12".repeat(20)).unwrap();
+     let item=TreeItem{mode:0o100600,name:"file".into(),oid:oid.clone()};
+     assert_eq!(expected_tree(&[item],&BTreeMap::new()).unwrap_err().to_string(),"unsupported mode");
+     let objects=|kind:&str|BTreeMap::from([(oid.as_str().to_owned(),
+         ObjectRecord{kind:kind.into(),size:0,native:None,raw_offset:None,symlink:None})]);
+     assert_eq!(peel_commit(&oid,&objects("note"),&BTreeMap::new()).unwrap_err().to_string(),"invalid tag target type");
+     let branch=SourceRef{name:"refs/heads/main".into(),target:oid.clone(),kind:Kind::Blob,symbolic_target:None};
+     assert_eq!(mapped_refs(&[branch],&objects("blob"),&BTreeMap::new()).unwrap_err().to_string(),
+         "branch does not point directly to a commit");
+  }
 }

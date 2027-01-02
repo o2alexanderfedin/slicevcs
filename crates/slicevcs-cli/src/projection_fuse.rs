@@ -404,3 +404,47 @@ pub fn mount_mode(view: Projection, directory: &Path, writable: bool) -> io::Res
     // FUSE callbacks run outside the CLI async executor.
     fuser::mount(fs, directory, &config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{native_ignore_tests::fixture,projection::{Factory,Projected}};
+    use futures::executor::block_on;
+
+    #[test]
+    fn errors_have_the_expected_numbers() {
+        use io::ErrorKind::*;
+        for (kind,number) in [(NotFound,Errno::ENOENT),(PermissionDenied,Errno::EACCES),(AlreadyExists,Errno::EEXIST),
+            (WouldBlock,Errno::ESTALE),(FileTooLarge,Errno::EFBIG),(InvalidInput,Errno::EINVAL),
+            (Unsupported,Errno::ENOTSUP),(InvalidData,Errno::EIO)] {
+            assert_eq!(eno(io::Error::new(kind,"fixture")),number,"{kind:?}");
+        }
+        assert_eq!(eno(io::Error::from_raw_os_error(libc::EBADF)),Errno::EBADF);
+    }
+
+    #[test]
+    fn unknown_inodes_and_handles_are_refused() {
+        let temp=tempfile::tempdir().unwrap();
+        let (workspace,_repo)=block_on(fixture(temp.path(),&Factory {writable:true}));
+        let view=workspace.working_copy().downcast_ref::<Projected>().unwrap().projection();
+        let fs=Fs {view,index:Mutex::default(),uid:0,gid:0,writable:true,mutations:Mutex::default()};
+        let root=fs.node(ROOT).unwrap();
+        let operation=fs.fresh(&root,None).unwrap();
+        let file=fs.child(&root,OsStr::new("f")).unwrap();
+        let file=fs.stage(&file,&operation,FileEdit::Put {source:tempfile::tempfile().unwrap(),replace:false,executable:false}).unwrap();
+        for ino in [INodeNo(0),INodeNo(2)] {
+            assert_eq!(eno(fs.node(ino).unwrap_err()),Errno::ENOENT);
+        }
+        let ino=fs.inode(&file);
+        assert_eq!(fs.node(ino).unwrap(),file);
+        assert_eq!(eno(fs.list(&file).unwrap_err()),Errno::EINVAL);
+        // The root node is older than the edit.
+        assert_eq!(eno(fs.fresh(&root,None).unwrap_err()),Errno::ESTALE);
+        // A handle belongs to one inode.
+        let handle=fs.allocate_handle(ino,file.clone(),OpenFlags(libc::O_RDONLY),operation).unwrap();
+        assert!(fs.handle(ino,handle).unwrap().node==file);
+        for (ino,handle) in [(ROOT,handle),(ino,FileHandle(handle.0+1))] {
+            assert_eq!(eno(fs.handle(ino,handle).err().unwrap()),Errno::EBADF);
+        }
+    }
+}

@@ -15,6 +15,7 @@ mod pack_pin;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
+mod renames;
 mod ref_publication;
 mod retention;
 
@@ -494,7 +495,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
             let op=loader.load_operation(head).await.map_err(user_error)?;
             let repo=workspace.load_at(&op).await.map_err(user_error)?;
             let store=repo.store().clone();
-            if store.backend_impl::<SliceBackend>().is_none(){return Err(user_error("Not a native SliceVCS repository"));}
+            let Some(backend)=store.backend_impl::<SliceBackend>() else {return Err(user_error("Not a native SliceVCS repository"));};
             let mut roots=Vec::new();
             for s in [before,after]{
                 let id=CommitId::try_from_hex(&s).filter(|id|id.as_bytes().len()==store.commit_id_length()).ok_or_else(||user_error("Expected full native commit ID (not a prefix or Git ID)"))?;
@@ -504,7 +505,7 @@ async fn run_command(ui: &mut Ui, helper: &CommandHelper, cmd: Command) -> Resul
                 roots.push(root);
             }
             let mut writer=ui.stdout_formatter();
-            metadata_diff::diff(&store,&roots[0],&roots[1],max_changes,&mut writer).await.map_err(user_error)
+            metadata_diff::diff(backend,&roots[0],&roots[1],max_changes,&mut writer).await.map_err(user_error)
         }
         #[cfg(unix)]
         Command::MountRevision { commit_id, mountpoint } => {
@@ -638,7 +639,14 @@ async fn guard_native_maintenance(
             ));
         }
     }
-    dispatch.call(ui, helper).await
+    let result = dispatch.call(ui, helper).await;
+    // A test aid: how many times the command opened file content.
+    if std::env::var_os("SLICEVCS_REPORT_CONTENT_READS").is_some_and(|value| value == "1") {
+        use std::io::Write as _;
+        // A failed write does not change the result of the command.
+        let _ = writeln!(ui.stderr(), "slicevcs: content_reads={}", backend::content_reads());
+    }
+    result
 }
 
 fn main() -> std::process::ExitCode {

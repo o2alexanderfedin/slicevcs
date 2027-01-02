@@ -1,20 +1,11 @@
-//! Metadata-only immutable revision diff. No file/chunk reads or worktree
-//! snapshots. Equal native tree IDs prune entire subtrees.
-use std::{cmp::Ordering,io::{self,Write},sync::Arc};
+//! Metadata-only immutable revision diff, with exact renames. No file/chunk
+//! reads or worktree snapshots. Equal native tree IDs prune entire subtrees.
+use std::{collections::HashSet,io::{self,Write}};
 use jj_core::backend::{TreeId,TreeValue};
-use jj_lib::{repo_path::{RepoPath,RepoPathBuf},store::Store};
-use serde::Serialize;
+use jj_lib::{backend::FileId,repo_path::RepoPathBuf};
 use serde_json::{Value,json};
+use crate::{backend::SliceBackend,renames::{self,Change,CollectError,Counts,Limits}};
 
-const MAX_DEPTH:usize=256;
-const MAX_TREE_READS:u64=1_000_000;
-#[derive(Default,Serialize)]
-struct Counts{
-    tree_reads:u64,
-    entries_compared:u64,
-    equal_subtrees_skipped:u64,
-    changes:u64,
-}
 fn err(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s.to_owned())}
 fn emit(out:&mut dyn Write,v:&Value)->io::Result<()>{
     serde_json::to_writer(&mut *out,v).map_err(io::Error::other)?;
@@ -36,8 +27,9 @@ fn describe(v:Option<&TreeValue>)->Value{
         v=>json!({"kind":kind(v)}),
     }
 }
-fn dir(v:Option<&TreeValue>)->Option<&TreeId>{
-    match v{Some(TreeValue::Tree(id))=>Some(id),_=>None}
+// The folder side of a value.
+fn folder(v:Option<&TreeValue>)->Option<&TreeValue>{
+    v.filter(|v|matches!(v,TreeValue::Tree(_)))
 }
 fn content_changed(a:Option<&TreeValue>,b:Option<&TreeValue>)->Option<bool>{
     match (a,b){
@@ -47,75 +39,191 @@ fn content_changed(a:Option<&TreeValue>,b:Option<&TreeValue>)->Option<bool>{
         _=>None,
     }
 }
-async fn walk(
-    store:&Arc<Store>,path:&RepoPath,a:Option<&TreeId>,b:Option<&TreeId>,
-    depth:usize,max_changes:u64,counts:&mut Counts,out:&mut dyn Write,
-)->io::Result<()>{
-    if a==b{
-        if a.is_some(){counts.equal_subtrees_skipped+=1;}
-        return Ok(())
-    }
-    if depth>MAX_DEPTH{return Err(err("metadata diff depth exceeds limit"))}
-    let requested=a.is_some() as u64+b.is_some() as u64;
-    if counts.tree_reads+requested>MAX_TREE_READS{return Err(err("metadata diff tree read limit exceeded"))}
-    // These count requests to Store::get_tree, not physical IO or cache misses.
-    let left=if let Some(id)=a{
-        counts.tree_reads+=1;
-        Some(store.get_tree(path.to_owned(),id).await.map_err(io::Error::other)?)
-    }else{None};
-    let right=if let Some(id)=b{
-        counts.tree_reads+=1;
-        Some(store.get_tree(path.to_owned(),id).await.map_err(io::Error::other)?)
-    }else{None};
-    // Merge join existing sorted metadata iterators: no cloning an entire wide
-    // directory into a new work queue. At most MAX_DEPTH active tree frames.
-    let mut x=left.iter().flat_map(|t|t.entries_non_recursive()).peekable();
-    let mut y=right.iter().flat_map(|t|t.entries_non_recursive()).peekable();
-    loop{
-        let order=match (x.peek(),y.peek()){
-            (None,None)=>break,
-            (Some(_),None)=>Ordering::Less,
-            (None,Some(_))=>Ordering::Greater,
-            (Some(l),Some(r))=>l.name().cmp(r.name()),
-        };
-        let l=if order!=Ordering::Greater{x.next()}else{None};
-        let r=if order!=Ordering::Less{y.next()}else{None};
-        let name=l.as_ref().map(|e|e.name()).or_else(||r.as_ref().map(|e|e.name())).ok_or_else(||err("empty diff pair"))?;
-        let lv=l.as_ref().map(|e|e.value());
-        let rv=r.as_ref().map(|e|e.value());
-        counts.entries_compared+=1;
-        let (ld,rd)=(dir(lv),dir(rv));
-        if lv==rv{
-            if ld.is_some(){counts.equal_subtrees_skipped+=1;}
-            continue
-        }
-        let child=path.join(name);
-        // A modified directory itself is not a change record solely because
-        // descendants differ. Added/removed/type transitions are explicit.
-        if ld.is_none()||rd.is_none(){
-            if counts.changes>=max_changes{return Err(err("metadata diff change limit exceeded; output incomplete"))}
-            let change=if lv.is_none(){"added"}else if rv.is_none(){"removed"}else if kind(lv)!=kind(rv){"type_changed"}else{"modified"};
-            let mode_changed=match(lv,rv){
-                (Some(TreeValue::File{executable:a,..}),Some(TreeValue::File{executable:b,..}))=>Some(a!=b),_=>None,
-            };
-            let copy_metadata_changed=match(lv,rv){
-                (Some(TreeValue::File{copy_id:a,..}),Some(TreeValue::File{copy_id:b,..}))=>Some(a!=b),_=>None,
-            };
-            emit(out,&json!({"record":"change","path":child.as_internal_file_string(),"change":change,
-                "before":describe(lv),"after":describe(rv),"content_changed":content_changed(lv,rv),
-                "executable_changed":mode_changed,"copy_metadata_changed":copy_metadata_changed}))?;
-            counts.changes+=1;
-        }
-        if ld.is_some()||rd.is_some(){
-            Box::pin(walk(store,&child,ld,rd,depth+1,max_changes,counts,out)).await?;
-        }
-    }
-    Ok(())
+// One change record. `old_path` is set for a rename only.
+struct Row<'a>{
+    path:&'a str,
+    old_path:Option<&'a str>,
+    before:Option<&'a TreeValue>,
+    after:Option<&'a TreeValue>,
 }
-pub(crate) async fn diff(store:&Arc<Store>,a:&TreeId,b:&TreeId,max_changes:u64,out:&mut dyn Write)->io::Result<()>{
+impl Row<'_>{
+    fn change(&self)->&'static str{
+        if self.old_path.is_some(){"renamed"}
+        else if self.before.is_none(){"added"}
+        else if self.after.is_none(){"removed"}
+        else if kind(self.before)!=kind(self.after){"type_changed"}
+        else{"modified"}
+    }
+    fn json(&self)->Value{
+        let (a,b)=(self.before,self.after);
+        let mode_changed=match(a,b){
+            (Some(TreeValue::File{executable:a,..}),Some(TreeValue::File{executable:b,..}))=>Some(a!=b),_=>None,
+        };
+        let copy_metadata_changed=match(a,b){
+            (Some(TreeValue::File{copy_id:a,..}),Some(TreeValue::File{copy_id:b,..}))=>Some(a!=b),_=>None,
+        };
+        let mut v=json!({"record":"change","path":self.path,"change":self.change(),
+            "before":describe(a),"after":describe(b),"content_changed":content_changed(a,b),
+            "executable_changed":mode_changed,"copy_metadata_changed":copy_metadata_changed});
+        if let Some(old_path)=self.old_path{v["old_path"]=json!(old_path);}
+        v
+    }
+}
+// Pairs the renames and puts the records in the order of their paths.
+fn rows<'a>(changes:&'a [Change],empty:&FileId)->Vec<Row<'a>>{
+    let pairs=renames::pair(changes,empty);
+    let paired:HashSet<&RepoPathBuf>=pairs.iter()
+        .flat_map(|&(removed,added)|[&removed.path,&added.path]).collect();
+    let mut rows=Vec::new();
+    for change in changes{
+        let (mut before,mut after)=(change.before.as_ref(),change.after.as_ref());
+        // A rename takes the file side of a change. A folder side stays.
+        if paired.contains(&change.path){
+            (before,after)=(folder(before),folder(after));
+            if before.is_none()&&after.is_none(){continue}
+        }
+        rows.push(Row{path:change.path.as_internal_file_string(),old_path:None,before,after});
+    }
+    for (removed,added) in pairs{
+        rows.push(Row{path:added.path.as_internal_file_string(),
+            old_path:Some(removed.path.as_internal_file_string()),
+            before:removed.before.as_ref(),after:added.after.as_ref()});
+    }
+    // Byte order of the path. A removed folder comes before a file at its path.
+    rows.sort_by_key(|row|(row.path,row.change()!="removed"));
+    rows
+}
+pub(crate) async fn diff(backend:&SliceBackend,a:&TreeId,b:&TreeId,max_changes:u64,out:&mut dyn Write)->io::Result<()>{
     if max_changes==0||max_changes>1_000_000{return Err(err("max-changes must be 1..=1000000"))}
+    // A rename is one record for two changes, so the walk may collect twice the limit.
+    let limits=Limits{changes:max_changes*2,..Limits::default()};
     let mut counts=Counts::default();
-    emit(out,&json!({"record":"header","format":"slicevcs-metadata-diff-v1","trusted_local_only":true}))?;
-    walk(store,RepoPathBuf::root().as_ref(),Some(a),Some(b),0,max_changes,&mut counts,out).await?;
-    emit(out,&json!({"record":"complete","counts":counts,"file_payload_reads":0}))
+    let changes=renames::collect(backend,a,b,&limits,&mut counts).await.map_err(|e|match e{
+        CollectError::Limit=>err("metadata diff limit exceeded (changes, depth or tree reads); nothing printed"),
+        CollectError::Read(e)=>io::Error::other(e),
+    })?;
+    let rows=rows(&changes,&backend.empty_file_id()?);
+    if rows.len() as u64>max_changes{return Err(err("metadata diff change limit exceeded; nothing printed"))}
+    counts.changes=rows.len() as u64;
+    emit(out,&json!({"record":"header","format":"slicevcs-metadata-diff-v2","trusted_local_only":true}))?;
+    for row in &rows{emit(out,&row.json())?;}
+    emit(out,&json!({"record":"complete","counts":counts,"file_payload_reads":crate::backend::content_reads()}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use futures::executor::block_on;
+    use jj_lib::{backend::{Backend,CopyId,Tree},repo_path::{RepoPath,RepoPathComponentBuf}};
+
+    fn backend()->(tempfile::TempDir,SliceBackend){
+        let dir=tempfile::tempdir().unwrap();
+        let backend=SliceBackend::init(dir.path(),false).unwrap();
+        (dir,backend)
+    }
+    // No content is read, so a made-up file ID is enough.
+    fn file(id:u8,executable:bool)->TreeValue{
+        TreeValue::File{id:FileId::from_bytes(&[id]),executable,copy_id:CopyId::placeholder()}
+    }
+    // Entries are given in name order.
+    fn tree(backend:&SliceBackend,entries:Vec<(&str,TreeValue)>)->TreeId{
+        let tree=Tree::from_sorted_entries(entries.into_iter()
+            .map(|(name,value)|(RepoPathComponentBuf::new(name.to_owned()).unwrap(),value))
+            .collect());
+        block_on(backend.write_tree(RepoPath::root(),&tree)).unwrap()
+    }
+    fn run(backend:&SliceBackend,a:&TreeId,b:&TreeId,max_changes:u64)->(bool,Vec<Value>){
+        let mut out=Vec::new();
+        let passed=block_on(diff(backend,a,b,max_changes,&mut out)).is_ok();
+        let lines=String::from_utf8(out).unwrap().lines()
+            .map(|line|serde_json::from_str(line).unwrap()).collect();
+        (passed,lines)
+    }
+    // Each change record as "change old_path>path".
+    fn records(backend:&SliceBackend,a:&TreeId,b:&TreeId)->Vec<String>{
+        let (passed,lines)=run(backend,a,b,100);
+        assert!(passed);
+        lines.iter().filter(|v|v["record"]=="change")
+            .map(|v|format!("{} {}>{}",v["change"].as_str().unwrap(),
+                v["old_path"].as_str().unwrap_or(""),v["path"].as_str().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn rename_is_one_record(){
+        let (_dir,backend)=backend();
+        let a=tree(&backend,vec![("old",file(1,false))]);
+        let b=tree(&backend,vec![("new",file(1,true))]);
+        let (passed,lines)=run(&backend,&a,&b,10);
+        assert!(passed);
+        assert_eq!(lines.len(),3);
+        assert_eq!(lines[0]["format"],"slicevcs-metadata-diff-v2");
+        assert_eq!(lines[1],json!({"record":"change","path":"new","old_path":"old","change":"renamed",
+            "before":{"kind":"file","executable":false},"after":{"kind":"file","executable":true},
+            "content_changed":false,"executable_changed":true,"copy_metadata_changed":false}));
+        assert_eq!(lines[2]["counts"]["changes"],1);
+    }
+
+    #[test]
+    fn folder_side_has_its_own_record(){
+        let (_dir,backend)=backend();
+        let x=TreeValue::Tree(tree(&backend,vec![("x",file(2,false))]));
+        let inner=TreeValue::Tree(tree(&backend,vec![("inner",file(1,false))]));
+        let a=tree(&backend,vec![("d",x),("f",file(1,false))]);
+        let b=tree(&backend,vec![("d",file(2,false)),("f",inner)]);
+        assert_eq!(records(&backend,&a,&b),
+            ["removed >d","renamed d/x>d","added >f","renamed f>f/inner"]);
+        let (_,lines)=run(&backend,&a,&b,100);
+        assert_eq!(lines[1]["before"],json!({"kind":"directory"}));
+        assert_eq!(lines[1]["after"],Value::Null);
+        assert_eq!(lines[3]["before"],Value::Null);
+        assert_eq!(lines[3]["after"],json!({"kind":"directory"}));
+    }
+
+    #[test]
+    fn records_are_in_path_order(){
+        let (_dir,backend)=backend();
+        let sub=TreeValue::Tree(tree(&backend,vec![("b",file(1,false))]));
+        let a=tree(&backend,vec![("z",file(3,false))]);
+        let b=tree(&backend,vec![("a",sub),("a.txt",file(2,false)),("b",file(3,false))]);
+        assert_eq!(records(&backend,&a,&b),["added >a","added >a.txt","added >a/b","renamed z>b"]);
+    }
+
+    #[test]
+    fn passed_limit_prints_nothing(){
+        let (_dir,backend)=backend();
+        let empty=tree(&backend,vec![]);
+        let old=tree(&backend,vec![("o1",file(1,false)),("o2",file(2,false)),("o3",file(3,false))]);
+        let new=tree(&backend,vec![("p1",file(1,false)),("p2",file(2,false)),("p3",file(3,false))]);
+        // All renames: the walk stops.
+        assert_eq!(run(&backend,&old,&new,2),(false,vec![]));
+        // Only additions: the walk ends, and the records are counted.
+        assert_eq!(run(&backend,&empty,&new,2),(false,vec![]));
+        let (passed,lines)=run(&backend,&old,&new,3);
+        assert!(passed);
+        assert_eq!(lines.len(),5);
+        assert_eq!(lines[4]["record"],"complete");
+    }
+
+    #[test]
+    fn changed_gitlink_is_reported_as_gitlink(){
+        let (_dir,backend)=backend();
+        let gitlink=|id:u8|TreeValue::GitSubmodule(jj_lib::backend::CommitId::from_bytes(&[id;20]));
+        let a=tree(&backend,vec![("sub",gitlink(1))]);
+        let b=tree(&backend,vec![("sub",gitlink(2))]);
+        let (passed,lines)=run(&backend,&a,&b,10);
+        assert!(passed);
+        assert_eq!(lines[1],json!({"record":"change","path":"sub","change":"modified",
+            "before":{"kind":"gitlink"},"after":{"kind":"gitlink"},
+            "content_changed":true,"executable_changed":null,"copy_metadata_changed":null}));
+    }
+
+    #[test]
+    fn missing_tree_prints_nothing(){
+        let (_dir,backend)=backend();
+        let a=tree(&backend,vec![("a",file(1,false))]);
+        let missing=TreeValue::Tree(TreeId::from_bytes(&[9;64]));
+        let b=tree(&backend,vec![("d",missing)]);
+        assert_eq!(run(&backend,&a,&b,10),(false,vec![]));
+    }
 }

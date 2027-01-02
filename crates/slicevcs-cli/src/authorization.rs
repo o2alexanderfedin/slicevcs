@@ -462,4 +462,12 @@ mod tests {
         assert_ne!(RootId::new("RootA").unwrap(), RootId::new("rootA").unwrap());
         assert_eq!(RootId::new("r_1-2").unwrap().as_str(), "r_1-2");
     }
+
+    #[test]
+    fn error_text_does_not_tell_the_reason() {
+        for error in [AuthorizationError::Denied, AuthorizationError::StaleGeneration, AuthorizationError::Unavailable] {
+            assert_eq!(error.to_string(), "access denied");
+        }
+        assert_eq!(RootId::new("../secret").unwrap_err().to_string(), "invalid policy identity");
+    }
 }

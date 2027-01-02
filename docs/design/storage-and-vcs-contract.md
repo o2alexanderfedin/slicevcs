@@ -40,6 +40,10 @@ staged edits ([staging design](writable-projection-staging.md)).
 - **Today**: the code has a guard that refuses to select another commit while a
   projection has staged edits (read in the code, not tested). It did not stop
   `workspace update-stale`: see step 2 below.
+- **Today**: in a writable projection, `status` and `diff` show staged edits and
+  leave them staged. They write no operation. Every other command that takes a
+  snapshot saves the edits (`tests/writable_projection.sh`,
+  [staged edits](writable-projection-staging.md#staged-edits-in-status-and-diff)).
 
 ### After an interrupted rebase
 
@@ -55,7 +59,10 @@ on store format 1:
    it, and `restore --from <that commit> <path>` brings it back. `@` was still
    divergent after that.
 4. A kill between the two writes of the operation head left two heads.
-   `ref-state` refused, and `status` merged them.
+   `ref-state` refused, and `status` merged them in an on-disk workspace. A
+   writable projection refuses there instead: `status` and `diff` name
+   `log --ignore-working-copy`, which joins the heads
+   (`tests/writable_projection.sh`).
 
 ### Projected workspace with a conflict
 
@@ -88,6 +95,9 @@ Merge rules. What SliceVCS does today is in
   separate lines.
 - **Phase 3**: rename/delete and rename/rename are conflicts when the content
   did not change. Today they are not.
+- **Today**: the rule for a rename with the same content is in
+  [Renames](immutable-metadata-diff.md#renames) (`tests/renames.sh`). Phase 3
+  merge uses the same rule.
 - **Phase 3**: the user's own version of a binary file is the first side: the
   first parent in a merge, the destination in a rebase.
 - **Phase 3**: `merge.hunk-level=line` and `merge.same-change=accept` are
@@ -154,7 +164,7 @@ upstream Jujutsu or its source; SliceVCS itself was not run for them.
 | --- | --- | --- |
 | Hard links | Saved as separate files | [#96](https://github.com/o2alexanderfedin/slicevcs/issues/96) |
 | ACLs and extended attributes | Lost without a message | [#97](https://github.com/o2alexanderfedin/slicevcs/issues/97) |
-| Full permissions | Only the executable bit is kept. Mode `600` comes back as `644`. Phase 2 adds a warning | [#95](https://github.com/o2alexanderfedin/slicevcs/issues/95) |
+| Full permissions | Only the executable bit is kept. Mode `600` comes back as `644`. Saving and restoring permissions is Phase 2.1 | [#95](https://github.com/o2alexanderfedin/slicevcs/issues/95) |
 | Empty folders and special files | Skipped without a message | [#98](https://github.com/o2alexanderfedin/slicevcs/issues/98) |
 | File names and symlink targets that are not valid UTF-8 | Cannot be stored | [#99](https://github.com/o2alexanderfedin/slicevcs/issues/99) |
 

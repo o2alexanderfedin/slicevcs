@@ -13,7 +13,7 @@ use jj_lib::working_copy::{SnapshotOptions, WorkingCopyFactory};
 use jj_lib::workspace::Workspace;
 use std::{fs, path::{Path, PathBuf}};
 
-fn settings() -> UserSettings {
+pub(crate) fn settings() -> UserSettings {
     let mut config = StackedConfig::with_defaults();
     config.extend_layers(jj_cli::config::default_config_layers());
     let layer = ConfigLayer::parse(ConfigSource::User,
@@ -23,7 +23,7 @@ fn settings() -> UserSettings {
     UserSettings::from_config_and_home_dir(config, None).unwrap()
 }
 
-async fn fixture(root: &Path, factory: &dyn WorkingCopyFactory) -> (Workspace, std::sync::Arc<jj_lib::repo::ReadonlyRepo>) {
+pub(crate) async fn fixture(root: &Path, factory: &dyn WorkingCopyFactory) -> (Workspace, std::sync::Arc<jj_lib::repo::ReadonlyRepo>) {
     let settings = settings();
     let stores = StoreInitializers {
         backend: &|_, p| Ok(Box::new(crate::backend::SliceBackend::init(p, false)?)),
@@ -90,4 +90,26 @@ fn legacy_reader_opened_before_migration_cannot_snapshot_after_marker_change() {
         assert!(workspace.working_copy().start_mutation().await.is_err());
         assert_eq!(fs::read_to_string(root.join(".jj/working_copy/type")).unwrap(), LocalWorkingCopy::NATIVE_IGNORE_NAME);
     });
+}
+
+/// A commit on the root commit whose root tree is an unresolved conflict.
+pub(crate) async fn conflicted_commit(repo: &std::sync::Arc<jj_lib::repo::ReadonlyRepo>) -> jj_lib::commit::Commit {
+    use jj_lib::backend::{self, ChangeId, CopyId, MillisSinceEpoch, Signature, Timestamp, TreeValue};
+    use jj_lib::{merge::Merge, repo::Repo as _, repo_path::RepoPathComponentBuf};
+    let store = repo.store();
+    let mut trees = Vec::new();
+    for content in ["left", "base", "right"] {
+        let mut input = futures::io::Cursor::new(content.as_bytes());
+        let id = store.write_file(path("f"), &mut input).await.unwrap();
+        let value = TreeValue::File { id, executable: false, copy_id: CopyId::placeholder() };
+        let tree = backend::Tree::from_sorted_entries(vec![(RepoPathComponentBuf::new("f".to_owned()).unwrap(), value)]);
+        trees.push(store.write_tree(RepoPath::root(), tree).await.unwrap().id().clone());
+    }
+    let signature = Signature { name: "Fixture".into(), email: "fixture@example.invalid".into(),
+        timestamp: Timestamp { timestamp: MillisSinceEpoch(1000), tz_offset: 0 } };
+    store.write_commit(backend::Commit {
+        parents: vec![store.root_commit_id().clone()], predecessors: vec![], root_tree: Merge::from_vec(trees),
+        conflict_labels: Merge::resolved(String::new()), change_id: ChangeId::from_bytes(&[7; 16]),
+        description: "conflict".into(), author: signature.clone(), committer: signature, secure_sig: None,
+    }, None).await.unwrap()
 }

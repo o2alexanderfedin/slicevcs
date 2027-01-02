@@ -151,4 +151,25 @@ mod tests {
         symlink(t.path().join("elsewhere"), component).unwrap();
         assert!(validate(t.path()).is_err());
     }
+    #[test]
+    fn standalone_store_with_a_pool_link_is_refused() {
+        let t = tempdir().unwrap();
+        initialized(t.path());
+        let link = t.path().join(crate::pool::LINK);
+        fs::write(&link, b"{}").unwrap();
+        let error = validate(t.path()).unwrap_err().to_string();
+        assert!(error.contains("conflicting pooled/local content storage component"), "{error}");
+        assert_eq!(fs::read(t.path().join(MARKER)).unwrap(), FORMAT);
+        fs::remove_file(link).unwrap();
+        validate(t.path()).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn file_at_the_store_path_is_not_a_new_store() {
+        let t = tempdir().unwrap();
+        let path = t.path().join("store");
+        fs::write(&path, b"other data").unwrap();
+        assert_eq!(require_new(&path).unwrap_err().kind(), io::ErrorKind::NotADirectory);
+        assert_eq!(fs::read(&path).unwrap(), b"other data");
+    }
 }

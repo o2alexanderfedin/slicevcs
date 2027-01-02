@@ -558,4 +558,44 @@ mod tests {
         assert!(error.contains("repository member binding mismatch"),"{error}");
         assert_eq!(fs::read(&path).unwrap(),before);
     }
+    #[test]
+    fn pooled_store_outside_a_workspace_is_refused() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let bare=t.path().join("repo/store");fs::create_dir_all(&bare).unwrap();
+        let error=attach(&pool,&bare).err().unwrap().to_string();
+        assert!(error.contains("pooled store must be in a native .jj/repo/store"),"{error}");
+        assert!(!bare.join(LINK).exists());
+        assert_eq!(fs::read_dir(pool.join(MEMBERS)).unwrap().count(),0);
+    }
+    // The background mirror and an overlay read the membership without `load`,
+    // so each has its own checks.
+    #[test]
+    fn changed_membership_is_refused_by_mirror_and_overlay() {
+        let t=tempfile::tempdir().unwrap();let pool=t.path().join("pool");create(&pool).unwrap();
+        let a=store(t.path(),"a");let b=store(t.path(),"b");
+        drop(attach(&pool,&a).unwrap());drop(attach(&pool,&b).unwrap());
+        let repo=a.parent().unwrap();let overlay=t.path().join("overlay");
+        mirror_pin_source(&a).unwrap();overlay_binding(repo,&overlay).unwrap();
+        let own:Link=read_json(&a.join(LINK)).unwrap();
+        let other:Link=read_json(&b.join(LINK)).unwrap();
+        let members=fs::canonicalize(pool.join(MEMBERS)).unwrap();
+        let pin="invalid or relocated pool member";
+        for (path,link,mirror,stage) in [
+            (a.join(LINK),&own,Some(pin),"invalid pooled overlay binding"),
+            (members.join(&own.repo_id),&own,Some("pin pool membership changed"),"overlay pool membership changed"),
+            // The mirror reads only its own membership.
+            (members.join(&other.repo_id),&other,None,"invalid registered pool member"),
+        ] {
+            let valid=fs::read(&path).unwrap();
+            let altered=overwrite(&path,&Link{version:2,..link.clone()});
+            let error=mirror_pin_source(&a).err().map(|e|e.to_string());
+            assert_eq!(error.as_deref(),mirror,"{}",path.display());
+            let error=overlay_binding(repo,&overlay).unwrap_err().to_string();
+            assert_eq!(error,stage,"{}",path.display());
+            assert_eq!(fs::read(&path).unwrap(),altered);
+            fs::write(&path,valid).unwrap();
+            overlay_binding(repo,&overlay).unwrap();
+        }
+        assert!(!overlay.exists());
+    }
 }

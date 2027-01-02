@@ -389,4 +389,45 @@ mod tests{
         assert!(error.contains("unknown worker scratch"),"{error}");
         assert_eq!(fs::read(&path).unwrap(),before);
     }
+    #[test]
+    fn only_wrong_data_is_a_permanent_failure(){
+        #[derive(Debug)]
+        struct Outer(io::Error);
+        impl std::fmt::Display for Outer{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("outer")}}
+        impl std::error::Error for Outer{fn source(&self)->Option<&(dyn std::error::Error+'static)>{Some(&self.0)}}
+        let problem=Problem::classified(Box::new(Outer(invalid("wrong data"))));
+        assert!(matches!(problem.class,FailureClass::Permanent));assert_eq!(problem.reason,"outer");
+        for kind in [io::ErrorKind::TimedOut,io::ErrorKind::StorageFull]{
+            assert!(matches!(Problem::classified(Box::new(io::Error::from(kind))).class,FailureClass::Transient));
+            assert!(matches!(Problem::classified(Box::new(Outer(kind.into()))).class,FailureClass::Transient));
+        }
+    }
+    #[test]
+    fn existing_objects_and_destinations_are_never_overwritten(){
+        let temp=tempfile::tempdir().unwrap();let root=temp.path().canonicalize().unwrap();
+        let destination=root.join("mirror.git");fs::create_dir_all(destination.join("objects/aa")).unwrap();
+        let source=root.join("staged");fs::write(&source,b"right").unwrap();
+        let object=|name:&str|vec![(source.clone(),PathBuf::from(name),5)];
+        let present=destination.join("objects/aa/present");fs::write(&present,b"wrong").unwrap();
+        let error=install_objects(&destination,&object("aa/present")).unwrap_err().to_string();
+        assert!(error.contains("existing loose object bytes differ; never overwrite"),"{error}");
+        assert_eq!(fs::read(&present).unwrap(),b"wrong");
+        fs::write(&present,b"right").unwrap();
+        install_objects(&destination,&object("aa/present")).unwrap();
+        install_objects(&destination,&object("bb/new")).unwrap();
+        assert_eq!(fs::read(destination.join("objects/bb/new")).unwrap(),b"right");
+        // A file where an object folder must be.
+        fs::write(destination.join("objects/cc"),b"file").unwrap();
+        assert!(install_objects(&destination,&object("cc/new")).is_err());
+        assert_eq!(fs::read(destination.join("objects/cc")).unwrap(),b"file");
+
+        // Another program made the destination folder first.
+        let taken=root.join("taken.git");fs::create_dir(&taken).unwrap();
+        let count=||fs::read_dir(&root).unwrap().count();let before=count();
+        assert!(init_destination_atomic(&taken,&root,"main",&Projection::Full).is_err());
+        assert_eq!(fs::read_dir(&taken).unwrap().count(),0);assert_eq!(count(),before);
+        let free=root.join("free.git");
+        init_destination_atomic(&free,&root,"main",&Projection::Full).unwrap();
+        validate_destination(&free).unwrap();assert_eq!(count(),before+1);
+    }
 }
