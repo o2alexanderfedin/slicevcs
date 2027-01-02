@@ -194,9 +194,9 @@ of the old path ends at the rename commit. The list of the new path starts at
 it, and `log --summary NEW` shows that commit as `R {old => new}`.
 
 `log` saves staged edits in a writable projection, as every command does
-except `status` and `diff` (read in the code, not tested with `log`). If a
-parent is conflicted on the path, `log PATH` can read file content to compare
-(read in the code, not measured).
+except `status` and `diff` (`tests/contract_interrupted_rebase.sh` relies on
+this for `log -r @`). If a parent is conflicted on the path, `log PATH` can
+read file content to compare (read in the code, not measured).
 
 ## Measured qualification (2026-12-29)
 
