@@ -129,8 +129,8 @@ for plain and packed trees.
 
 ## Measured content reads
 
-Commit `a6047f90768934c8a09d86a7d9e180531a70a7d6`,
-[hosted run 53266275974](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53266275974):
+Commit `b34cba42222088d5e8ef71a87b4a315b9c8d9cc9`,
+[hosted run 53273467734](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53273467734):
 optimized build, GitHub-hosted Ubuntu 24.04, plain trees, synthetic data.
 
 The repository has one folder with 10000 files of equal bytes and a chain of

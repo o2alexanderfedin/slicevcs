@@ -1,9 +1,9 @@
 ---
 phase: "2"
 slug: "status-and-diff"
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: verified
+nyquist_compliant: true
+wave_0_complete: true
 created: "2027-01-01"
 ---
 
@@ -40,8 +40,8 @@ created: "2027-01-01"
 
 ## Wave 0 Requirements
 
-- [ ] Draft pull request, so that hosted checks run
-- [ ] `contract_interrupted_rebase.sh` no longer relies on `status` to save staged edits
+- [x] Draft pull request, so that hosted checks run
+- [x] `contract_interrupted_rebase.sh` no longer relies on `status` to save staged edits
 
 ## Manual-Only Verifications
 
@@ -49,4 +49,6 @@ created: "2027-01-01"
 |----------|-------------|------------|
 | The messages for staged edits are clear to a user | DIFF-03 | Needs human judgment |
 
-**Approval:** pending
+**Evidence:** all five workflows passed on commit `b34cba4` (ignore fixtures: run 53273467734). Details are in `02-VERIFICATION.md`.
+
+**Approval:** pending, the user checks the messages and three rules
