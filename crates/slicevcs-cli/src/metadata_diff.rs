@@ -3,18 +3,11 @@
 use std::{cmp::Ordering,io::{self,Write},sync::Arc};
 use jj_core::backend::{TreeId,TreeValue};
 use jj_lib::{repo_path::{RepoPath,RepoPathBuf},store::Store};
-use serde::Serialize;
 use serde_json::{Value,json};
+use crate::renames::Counts;
 
 const MAX_DEPTH:usize=256;
 const MAX_TREE_READS:u64=1_000_000;
-#[derive(Default,Serialize)]
-struct Counts{
-    tree_reads:u64,
-    entries_compared:u64,
-    equal_subtrees_skipped:u64,
-    changes:u64,
-}
 fn err(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s.to_owned())}
 fn emit(out:&mut dyn Write,v:&Value)->io::Result<()>{
     serde_json::to_writer(&mut *out,v).map_err(io::Error::other)?;

@@ -15,6 +15,7 @@ mod pack_pin;
 mod gitlink_tree;
 mod packed_trees;
 mod metadata_diff;
+mod renames;
 mod ref_publication;
 mod retention;
 
