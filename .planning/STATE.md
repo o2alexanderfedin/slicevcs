@@ -5,16 +5,16 @@ milestone_name: Local merge and recovery
 current_phase: 2
 current_phase_name: Status and diff
 status: executing
-stopped_at: Phase 1 complete, ready to plan Phase 2
-last_updated: "2027-01-02T04:14:27.565Z"
+stopped_at: Completed 02-01-PLAN.md
+last_updated: "2027-01-02T05:02:17.174Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 2 execution started
-state_head: fff7c5ae9e843ac516b39d62f081c386f751ec1d
+state_head: f0ff023a84dd55e86189e5fb24a86c88d68f3673
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 11
-  completed_plans: 7
+  completed_plans: 8
 ---
 
 # Project State
@@ -29,8 +29,8 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 2 (Status and diff) — EXECUTING
-Plan: 1 of 4
-Status: Executing Phase 2
+Plan: 2 of 4
+Status: Ready to execute
 Last activity: 2027-01-01 — Phase 2 execution started
 
 Progress: [██░░░░░░░░] 17%
@@ -62,6 +62,7 @@ Progress: [██░░░░░░░░] 17%
 | Phase 01 P05 | 12 min | 2 tasks | 10 files |
 | Phase 01 P06 | 15 min | 2 tasks | 1 files |
 | Phase 01 P07 | 11 min | 2 tasks | 2 files |
+| Phase 02 P01 | 38 min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -85,6 +86,8 @@ Recent decisions affecting current work:
 - [Phase 01]: A publication receipt with an unknown name is ignored, not refused; a new receipt name must also read v1
 - [Phase 01]: The storage and VCS contract is docs/design/storage-and-vcs-contract.md; a new saved format version needs a failure, migration and rollback rule there first
 - [Phase 01]: The Migration and Rollback text for each saved format is accepted by the user (2027-01-01)
+- [Phase 02]: The type of working copy decides the staged view of status and diff, not what is staged at that time
+- [Phase 02]: diff -r asks for copy records only if the commit pairs match the trees that it shows
 
 ### Pending Todos
 
@@ -108,6 +111,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T18:18:47.712Z
-Stopped at: Phase 1 complete, ready to plan Phase 2
+Last session: 2027-01-02T05:02:16.908Z
+Stopped at: Completed 02-01-PLAN.md
 Resume file: None

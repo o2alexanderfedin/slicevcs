@@ -21,7 +21,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 - [ ] **DIFF-01**: A user sees a file renamed without content change as a rename in `status`, `diff` and `diff-revisions`
 - [ ] **DIFF-02**: A user sees added, removed, modified, type and executable-bit changes correctly for text, binary and symlink files, checked against an independent result
-- [ ] **DIFF-03**: A user can compare staged changes in a projected workspace without changing or consuming them
+- [x] **DIFF-03**: A user can compare staged changes in a projected workspace without changing or consuming them
 - [ ] **DIFF-04**: A script gets the same versioned machine-readable diff output for the same two revisions every time
 - [ ] **DIFF-05**: A user can list the commits that changed a given path
 - [ ] **DIFF-06**: A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders
@@ -118,7 +118,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | CONT-06 | Phase 1 | Complete |
 | DIFF-01 | Phase 2 | Pending |
 | DIFF-02 | Phase 2 | Pending |
-| DIFF-03 | Phase 2 | Pending |
+| DIFF-03 | Phase 2 | Complete |
 | DIFF-04 | Phase 2 | Pending |
 | DIFF-05 | Phase 2 | Pending |
 | DIFF-06 | Phase 2 | Pending |
