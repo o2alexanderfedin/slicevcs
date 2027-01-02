@@ -4,17 +4,17 @@ milestone: v0.4.0
 milestone_name: Local merge and recovery
 current_phase: 2
 current_phase_name: Status and diff
-status: executing
-stopped_at: Completed 02-03-PLAN.md
-last_updated: "2027-01-02T06:54:10.527Z"
+status: verifying
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2027-01-02T08:00:06.571Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 2 execution started
-state_head: 84f39bd99ddd3e0fad28ba57cc8fa3c8e0fd462d
+state_head: 00cffe1731887cfb854e6a0e60b430364584c9db
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 11
-  completed_plans: 10
+  completed_plans: 11
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 
 Phase: 2 (Status and diff) — EXECUTING
 Plan: 4 of 4
-Status: Ready to execute
+Status: All plans executed — ready for verification
 Last activity: 2027-01-01 — Phase 2 execution started
 
 Progress: [██░░░░░░░░] 17%
@@ -65,6 +65,7 @@ Progress: [██░░░░░░░░] 17%
 | Phase 02 P01 | 38 min | 3 tasks | 11 files |
 | Phase 02 P02 | 39 min | 3 tasks | 9 files |
 | Phase 02 P03 | 50 min | 2 tasks | 5 files |
+| Phase 02 P04 | 55 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -93,6 +94,8 @@ Recent decisions affecting current work:
 - [Phase 02]: Renames are computed on each read from content IDs; the empty content ID comes from put_all of no bytes into a chunk store in RAM
 - [Phase 02]: A merge pairs renames only among changes that every parent has, so no removed path is hidden
 - [Phase 02]: diff-revisions prints slicevcs-metadata-diff-v2; counts.changes is the number of printed records, so a rename counts once
+- [Phase 02]: A content read is one open of file content by the backend; SLICEVCS_REPORT_CONTENT_READS=1 prints the count as a test aid
+- [Phase 02]: Path history needs no new command: log PATH and files() give the commits that changed a path
 
 ### Pending Todos
 
@@ -116,6 +119,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-02T06:54:10.178Z
-Stopped at: Completed 02-03-PLAN.md
+Last session: 2027-01-02T08:00:06.301Z
+Stopped at: Completed 02-04-PLAN.md
 Resume file: None

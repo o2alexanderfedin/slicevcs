@@ -64,13 +64,13 @@ Plans:
   2. A user in a projected workspace can compare staged changes, and the staged changes are the same afterwards (DIFF-03)
   3. A script gets the same versioned machine-readable output every time for the same two revisions, and a user can list the commits that changed a given path; this list does not follow renames (DIFF-04, DIFF-05)
   4. A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders (DIFF-06)
-**Plans**: 3/4 plans executed, one per wave (they share one branch, and a new push cancels older hosted runs)
+**Plans**: 4/4 plans executed, one per wave (they share one branch, and a new push cancels older hosted runs)
 
 Plans:
 - [x] 02-01-PLAN.md — Staged edits in `status` and `diff`: the Jujutsu patch with new pins, and a draft PR
 - [x] 02-02-PLAN.md — Exact renames in `status`, `diff`, `log` and `show`, also in merges and staged edits
 - [x] 02-03-PLAN.md — New script format of `diff-revisions` with renames, and a comparison with Git
-- [ ] 02-04-PLAN.md — Measured content reads, path history tests, and the finished PR
+- [x] 02-04-PLAN.md — Measured content reads, path history tests, and the finished PR
 
 **Test environment**: Staged comparison needs real FUSE, and the wide and deep tree measurement is a heavy test. Both run on the approved isolated Linux runner.
 
@@ -193,7 +193,7 @@ Phases 6 and 1 are complete. Then 2, 2.1, 3, 4, 5.
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Contract | 7/7 | Complete    | 2027-01-01 |
-| 2. Status and diff | 3/4 | In Progress | - |
+| 2. Status and diff | 4/4 | In Progress | - |
 | 2.1. File metadata | 0/TBD | Not started | - |
 | 3. Merge | 0/TBD | Not started | - |
 | 4. Rewrite and recovery | 0/TBD | Not started | - |

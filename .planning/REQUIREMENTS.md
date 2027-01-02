@@ -23,8 +23,8 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 - [x] **DIFF-02**: A user sees added, removed, modified, type and executable-bit changes correctly for text, binary and symlink files, checked against an independent result
 - [x] **DIFF-03**: A user can compare staged changes in a projected workspace without changing or consuming them
 - [x] **DIFF-04**: A script gets the same versioned machine-readable diff output for the same two revisions every time
-- [ ] **DIFF-05**: A user can list the commits that changed a given path
-- [ ] **DIFF-06**: A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders
+- [x] **DIFF-05**: A user can list the commits that changed a given path
+- [x] **DIFF-06**: A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders
 
 ### Merge (#11)
 
@@ -120,8 +120,8 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | DIFF-02 | Phase 2 | Complete |
 | DIFF-03 | Phase 2 | Complete |
 | DIFF-04 | Phase 2 | Complete |
-| DIFF-05 | Phase 2 | Pending |
-| DIFF-06 | Phase 2 | Pending |
+| DIFF-05 | Phase 2 | Complete |
+| DIFF-06 | Phase 2 | Complete |
 | MERG-01 | Phase 3 | Pending |
 | MERG-02 | Phase 3 | Pending |
 | MERG-03 | Phase 3 | Pending |
