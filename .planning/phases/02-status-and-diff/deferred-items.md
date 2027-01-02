@@ -10,3 +10,9 @@ Found during plan 02-01. Not changed.
   `project-write` stages a file while the command runs. This comes from reading
   the code (the store reads its pack list when it opens). No test shows it.
   `status` reads no file content.
+
+Found during plan 02-03. Not changed.
+
+- `tests/git_mirror_supervisor.sh` failed once with "root re-enable failed"
+  (run 53257931175, first attempt). The same commit passed on the second
+  attempt. The cause was not looked for. The plan did not change mirror code.
