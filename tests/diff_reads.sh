@@ -121,6 +121,33 @@ shows control '+root B'
 report control -
 if ! [[ "$reads" =~ ^[1-9][0-9]*$ ]]; then failed+=("control: the counter did not count"); fi
 
+# A merge of two edits of one file: the clean status reads it to join the parents.
+"$BIN" new "$a"
+printf '1\n2\n3\n4\n5\n' > joined
+ln -s target-a link
+"$BIN" commit -m 'join base'
+join=$(id @-)
+sed 's/^1$/left/' joined > "$out/left"
+sed 's/^5$/right/' joined > "$out/right"
+cp "$out/left" joined
+"$BIN" commit -m left
+left=$(id @-)
+"$BIN" new "$join"
+cp "$out/right" joined
+"$BIN" commit -m right
+"$BIN" new "$left" "$(id @-)"
+run merge-control status
+shows merge-control 'The working copy has no changes.'
+report merge-control -
+if ! [[ "$reads" =~ ^[1-9][0-9]*$ ]]; then failed+=("merge-control: no content read"); fi
+# The targets of a changed symlink count too.
+ln -sfn target-b link
+"$BIN" status > /dev/null
+run link-control diff --git
+shows link-control '+target-b'
+report link-control -
+if ! [[ "$reads" =~ ^[1-9][0-9]*$ ]]; then failed+=("link-control: the counter did not count"); fi
+
 # Without the variable there is no report line, and the output is the same.
 "$BIN" diff --git --from "$a" --to "$b" > "$out/quiet.out" 2> "$out/quiet.err"
 cmp "$out/control.out" "$out/quiet.out"

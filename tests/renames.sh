@@ -106,6 +106,24 @@ B=$(id @-)
 mv f g
 printf '%s\n' 'R {f => g}' > "$root/common.expected"
 merge_shows "$root/common.expected"
+# A merged branch that moved a file: the range compares the parent and the merge.
+repo branch
+printf 'same\n' > x
+"$BIN" commit -m parent
+P1=$(id @-)
+mv x y
+"$BIN" commit -m move
+P2=$(id @-)
+"$BIN" new "$P1" "$P2"
+"$BIN" commit -m merge
+M=$(id @-)
+test "$("$BIN" log --no-graph -r "$M" -T 'parents.len()')" = 2
+printf '%s\n' 'R {x => y}' > "$root/branch.expected"
+printf '%s\n' 'R {y => x}' > "$root/branch-back.expected"
+shows "$root/branch.expected" diff --summary -r "$P1..$M"
+shows "$root/branch.expected" diff --summary --from "$P1" --to "$M"
+shows "$root/branch-back.expected" diff --summary --from "$M" --to "$P1"
+cd "$root/common"
 # A path argument: the old name shows the removal, the new name the rename.
 printf '%s\n' 'D f' > "$root/old.expected"
 shows "$root/old.expected" status f

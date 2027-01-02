@@ -8,6 +8,7 @@ use jj_lib::{
     backend::{Backend, BackendError, BackendInitError, BackendLoadError, BackendResult, ChangeId,
         Commit, CommitId, CopyHistory, CopyId, CopyRecord, FileId, RelatedCopy, SigningFn, SymlinkId, Tree, TreeId,
         TreeValue},
+    merge::Merge,
     repo_path::{RepoPath, RepoPathBuf},
 };
 use crate::renames::{self, Change, CollectError, Counts, Limits};
@@ -22,8 +23,8 @@ thread_local!{
 }
 #[cfg(test)]
 pub(crate) fn take_file_read_trace()->Vec<String>{FILE_READ_TRACE.with(|trace|std::mem::take(&mut *trace.borrow_mut()))}
-// The number of times that this process opened file content through the
-// backend. The diff commands report it.
+// The number of times that this process opened a file or read a symlink target
+// through the backend. The diff commands report it.
 static CONTENT_READS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn content_reads() -> u64 { CONTENT_READS.load(Ordering::Relaxed) }
 
@@ -202,38 +203,31 @@ impl SliceBackend {
         self.content.empty_key().map(|key| FileId::from_bytes(&key))
     }
     // Copy records of the exact renames, computed on each read. Nothing is saved.
-    async fn rename_records(&self, paths: Option<Vec<RepoPathBuf>>, root: &CommitId, head: &CommitId)
+    async fn commit_rename_records(&self, paths: Option<Vec<RepoPathBuf>>, root: &CommitId, head: &CommitId)
         -> BackendResult<Vec<CopyRecord>> {
         let head_commit = self.read_commit(head).await?;
         let Some(after) = head_commit.root_tree.as_resolved() else { return Ok(Vec::new()); };
-        // A merge is shown against the joined tree of its parents. Each parent
-        // gets the same records, of paths that are removed or added against
-        // every parent. Other records can hide a removed file.
-        let mut records = if head_commit.parents.len() > 1 && head_commit.parents.contains(root) {
-            match self.merge_changes(&head_commit.parents, after).await? {
-                Some(changes) => self.records(&changes, root, head)?,
-                None => Vec::new(),
-            }
-        } else {
-            match self.resolved_tree(root).await? {
-                Some(before) => self.tree_rename_records(&before, after, root, head).await?,
-                None => Vec::new(),
-            }
-        };
+        // `log` and `show` ask once for each parent of a merge. Each parent gets
+        // the same records.
+        let parents = &head_commit.parents;
+        let sources = if parents.len() > 1 && parents.contains(root) { parents.as_slice() } else { std::slice::from_ref(root) };
+        let mut from = Vec::new();
+        for id in sources {
+            let Some(tree) = self.read_commit(id).await?.root_tree.as_resolved().cloned() else { return Ok(Vec::new()); };
+            from.push(tree);
+        }
+        let mut records = self.rename_records(&from, after, root, head).await?;
         if let Some(paths) = paths { records.retain(|record| paths.contains(&record.target)); }
         Ok(records)
     }
-    // None for a commit with an unresolved root tree.
-    async fn resolved_tree(&self, id: &CommitId) -> BackendResult<Option<TreeId>> {
-        Ok(self.read_commit(id).await?.root_tree.as_resolved().cloned())
-    }
-    // The changes that the tree has against every parent. None if a parent has
-    // an unresolved tree or a limit is passed.
-    async fn merge_changes(&self, parents: &[CommitId], after: &TreeId) -> BackendResult<Option<Vec<Change>>> {
+    // A merge is shown against the joined tree of its parents. Only paths that
+    // are removed or added against every parent are paired. Other records can
+    // hide a removed file.
+    async fn rename_records(&self, from: &[TreeId], after: &TreeId, root: &CommitId, head: &CommitId)
+        -> BackendResult<Vec<CopyRecord>> {
         let mut common: Option<Vec<Change>> = None;
-        for parent in parents {
-            let Some(before) = self.resolved_tree(parent).await? else { return Ok(None); };
-            let Some(changes) = self.tree_changes(&before, after).await? else { return Ok(None); };
+        for before in from {
+            let Some(changes) = self.tree_changes(before, after).await? else { return Ok(Vec::new()); };
             match &mut common {
                 None => common = Some(changes),
                 Some(common) => {
@@ -243,15 +237,7 @@ impl SliceBackend {
                 }
             }
         }
-        Ok(common)
-    }
-    // The records between two trees, with the given commit IDs.
-    pub(crate) async fn tree_rename_records(&self, before: &TreeId, after: &TreeId, root: &CommitId, head: &CommitId)
-        -> BackendResult<Vec<CopyRecord>> {
-        match self.tree_changes(before, after).await? {
-            Some(changes) => self.records(&changes, root, head),
-            None => Ok(Vec::new()),
-        }
+        self.records(&common.unwrap_or_default(), root, head)
     }
     // None if a limit is passed: a command must still work for such trees.
     async fn tree_changes(&self, before: &TreeId, after: &TreeId) -> BackendResult<Option<Vec<Change>>> {
@@ -337,7 +323,10 @@ impl Backend for SliceBackend {
         Ok(FileId::from_bytes(&key))
     }
 
-    async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> { self.meta.read_symlink(p,id).await }
+    async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> {
+        CONTENT_READS.fetch_add(1, Ordering::Relaxed);
+        self.meta.read_symlink(p,id).await
+    }
     async fn write_symlink(&self, p: &RepoPath, target: &str) -> BackendResult<SymlinkId> { self.ensure_writable()?; self.meta.write_symlink(p,target).await }
     async fn read_copy(&self, id: &CopyId) -> BackendResult<CopyHistory> { self.meta.read_copy(id).await }
     async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.ensure_writable()?; self.meta.write_copy(c).await }
@@ -365,9 +354,17 @@ impl Backend for SliceBackend {
     fn get_copy_records(&self, p: Option<&[RepoPathBuf]>, root: &CommitId, head: &CommitId) -> BackendResult<BoxStream<'_,BackendResult<CopyRecord>>> {
         let (paths, root, head) = (p.map(<[_]>::to_vec), root.clone(), head.clone());
         Ok(stream::once(async move {
-            let records = self.rename_records(paths, &root, &head).await?;
+            let records = self.commit_rename_records(paths, &root, &head).await?;
             Ok::<_, BackendError>(stream::iter(records.into_iter().map(Ok::<_, BackendError>)))
         }).try_flatten().boxed())
+    }
+    async fn tree_copy_records(&self, from: &[Merge<TreeId>], to: &Merge<TreeId>) -> BackendResult<Option<Vec<CopyRecord>>> {
+        let from: Option<Vec<TreeId>> = from.iter().map(|tree| tree.as_resolved().cloned()).collect();
+        // A conflicted tree shows no renames.
+        let (Some(from), Some(to)) = (from, to.as_resolved()) else { return Ok(Some(Vec::new())); };
+        // The display does not read the commit IDs of the records.
+        let root = self.root_commit_id();
+        self.rename_records(&from, to, root, root).await.map(Some)
     }
     async fn gc(&self, _heads: &[CommitId], _keep_newer: SystemTime) -> BackendResult<()> {
         // Refuse maintenance instead of silently reporting collection success.

@@ -258,6 +258,7 @@ rm unexpected-local-file
     for i in $(seq -w 1 10); do "$BIN" project-write "race/$i.txt" "$root/input-a"; done
 ) &
 writer=$!
+overlaps=0
 for i in $(seq 1 10); do
     "$BIN" status > "$root/out.txt"
     sed -n '/^[A-Z] /p' "$root/out.txt" > "$root/lines.txt"
@@ -268,8 +269,11 @@ for i in $(seq 1 10); do
     grep -qxF "$staged_hint" "$root/out.txt"
     grep -q '^Parent commit (@-): ' "$root/out.txt"
     echo "status $i saw $seen of the new files"
+    if [[ "$seen" -lt 10 ]]; then overlaps=$((overlaps + 1)); fi
 done
 wait "$writer"
+# At least one status ran before the last write.
+test "$overlaps" -gt 0
 "$BIN" status > "$root/out.txt"
 test "$(grep -c '^A race/' "$root/out.txt")" -eq 10
 echo "STAGED_REFUSAL_PASS packed=${PACKED_TREES:-0}"
@@ -326,4 +330,34 @@ shows "$root/renamed-back.expected" diff --summary --to "$renamed_base"
 cat "$root/out.txt"
 sed -n '/^[A-Z] /p' "$root/out.txt" | diff "$root/renamed.expected" -
 echo "STAGED_RENAME_PASS packed=${PACKED_TREES:-0}"
+# Staged edits on a merge show the same renames before and after the save.
+# x is only in the left parent, so its move is a removal and an addition. Both
+# parents have docs/kept, so its move is a rename.
+merge_base=$("$BIN" log -r '@-' --no-graph -T commit_id)
+"$BIN" project-write x "$root/input-a"
+"$BIN" commit -m left
+left=$("$BIN" log -r '@-' --no-graph -T commit_id)
+"$BIN" new "$merge_base"
+"$BIN" project-write side "$root/input-b"
+"$BIN" commit -m right
+right=$("$BIN" log -r '@-' --no-graph -T commit_id)
+"$BIN" new "$left" "$right"
+"$BIN" project-read docs/kept > "$root/input-keep"
+"$BIN" project-remove x
+"$BIN" project-write z "$root/input-a"
+"$BIN" project-remove docs/kept
+"$BIN" project-write docs/moved "$root/input-keep"
+printf '%s\n' 'R docs/{kept => moved}' 'D x' 'A z' > "$root/merge.expected"
+"$BIN" log --ignore-working-copy -r @ --no-graph > /dev/null
+saved_state > "$root/saved.before"
+shows "$root/merge.expected" status
+grep -qxF "$staged_hint" "$root/out.txt"
+shows "$root/merge.expected" diff --summary
+# log saves the staged edits.
+"$BIN" log -r @ --no-graph > /dev/null
+saved_state > "$root/saved.before"
+shows "$root/merge.expected" status
+if grep -qxF "$staged_hint" "$root/out.txt"; then exit 1; fi
+shows "$root/merge.expected" diff --summary
+echo "STAGED_MERGE_RENAME_PASS packed=${PACKED_TREES:-0}"
 echo "WRITABLE_OVERLAY_CLI_PASS"

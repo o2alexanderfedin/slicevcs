@@ -104,12 +104,11 @@ Known limits:
 
 - A conflicted commit shows an add and a removal in `status`, `diff` and
   `log`. `diff-revisions` refuses it.
-- `diff --from PARENT --to MERGE` can show an add and a removal where Git
-  shows a rename. `diff-revisions` compares the two trees and shows the
-  rename.
 - `status`, `diff` and `log` show a merge against all its parents. They pair
-  only paths that are added or removed against every parent. `diff -r` with
-  several heads or unrelated parents shows no renames.
+  only paths that are added or removed against every parent. The same rule is
+  used for staged edits on a merge. `diff` between one parent and the merge
+  compares two trees, so it can show a rename that the merge alone does not.
+- `diff -r` with several heads or unrelated parents shows no renames.
 - A tree past a limit shows adds and removals in `status`, `diff` and `log`.
   `diff-revisions` fails.
 
@@ -145,7 +144,7 @@ one at the bottom of the chain. E, the working copy after D, moves one file.
 | Two commits with the same tree | `diff-revisions B C` | 0 | 0 |
 | One root file changed, both large folders equal | `diff-revisions A B` | 2 | 0 |
 | A change in the wide folder and at the bottom of the chain | `diff-revisions B D` | 404 | 0 |
-| Clean working copy | `status` | not measured | 0 |
+| Clean working copy with one parent | `status` | not measured | 0 |
 | Two commits with the same tree | `diff --from B --to C` | not measured | 0 |
 | One moved file | `status` | not measured | 0 |
 | One moved file | `diff --summary` | not measured | 0 |
@@ -155,7 +154,12 @@ one at the bottom of the chain. E, the working copy after D, moves one file.
 10204 entries and found both changes. The positive control shows that the
 counter works: a command that shows the old and the new content opens both.
 
-What is counted: each time the SliceVCS backend opens the content of a file.
+If `@` is a merge and its parents changed the same file, `status` and `diff`
+read that file to join the parents, also when nothing else changed. `log PATH`
+does so for each such merge.
+
+What is counted: each time the SliceVCS backend opens the content of a file or
+reads the target of a symlink.
 It is not a count of bytes. Not counted:
 
 - physical disk reads, and reads from a cache;
