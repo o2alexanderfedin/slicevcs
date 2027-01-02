@@ -31,7 +31,7 @@ Cargo's path dependencies require the following sibling layout:
 ```text
 parent/
   slicevcs/
-  jj/       52ef94d4a9df4da33e41792db5bc4746bf89d6a6 (derived clean commit)
+  jj/       e43d9bb7724924d43be726e4f1d673f5f692e4cc (derived clean commit)
   slicefs/  b09850e4621a3a94cf9fba5961dbd458a0e74359
 ```
 
@@ -40,8 +40,8 @@ locked source configuration. For native-ignore support, bootstrap fetches the
 upstream JJ base `7c41378fabc3603d72c4b77fc3ab77cc0aab1412`, applies the
 checked-in Apache-2.0-compatible [patch](../patches/jj-native-ignore.patch)
 only in a fresh private checkout, then checks the derived tree
-`77379f62671fc943976749e449d3849d8c7d78c4` and deterministic commit
-`52ef94d4a9df4da33e41792db5bc4746bf89d6a6`. The commit uses a fixed
+`54e66329a697f4289cbe6f7c12e477ca9da7d559` and deterministic commit
+`e43d9bb7724924d43be726e4f1d673f5f692e4cc`. The commit uses a fixed
 author, committer, date, message and parent, without signing or relying on
 user identity; a patch mismatch fails closed. It is not an upstream Git tag
 or a separately downloaded fork. Cargo lockfile and SliceFS pin are unchanged.

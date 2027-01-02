@@ -109,6 +109,7 @@ mounted() {
         check "writable-$packed" '^WRITABLE_OVERLAY_READONLY_FUSE_PASS$' env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/writable_projection.sh"
         need_marker "writable-$packed" '^WRITABLE_OVERLAY_CLI_PASS$'
         need_marker "writable-$packed" "^STAGED_STATUS_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_DIFF_PASS packed=$packed$"
         check "native-ignore-$packed" "^NATIVE_IGNORE_WRITABLE_FUSE_PASS packed=$packed$" env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/native_ignore.sh"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=standalone$"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=pooled$"

@@ -45,8 +45,8 @@ git_root=$(git -C "$root" rev-parse --show-toplevel) || die "not a Git checkout"
 # Exact source pins used by the locked workspace and qualification. Update
 # together with the README/CI pins when deliberately changing dependencies.
 jj_base_pin=7c41378fabc3603d72c4b77fc3ab77cc0aab1412
-jj_patch_tree=77379f62671fc943976749e449d3849d8c7d78c4
-jj_pin=52ef94d4a9df4da33e41792db5bc4746bf89d6a6
+jj_patch_tree=54e66329a697f4289cbe6f7c12e477ca9da7d559
+jj_pin=e43d9bb7724924d43be726e4f1d673f5f692e4cc
 slicefs_pin=b09850e4621a3a94cf9fba5961dbd458a0e74359
 
 # These checks do not change existing refs, index or checkout. Ignore generated

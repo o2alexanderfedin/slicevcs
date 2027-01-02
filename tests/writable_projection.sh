@@ -134,6 +134,82 @@ diff "$root/saved.before" "$root/saved.after"
 printf '%s\n' 'M base.txt' 'A fresh/new.bin' 'D gone.txt' 'A one.bin' 'A run.sh' 'A two.bin' > "$root/changes.expected"
 grep -E '^[A-Z] ' "$root/status.txt" | diff "$root/changes.expected" -
 grep -qxF "$staged_hint" "$root/status.txt"
+# Every diff form that names @ shows the staged content. No form writes.
+unchanged() {
+    saved_state | diff "$root/saved.before" - || { echo "saved state changed: $1"; exit 1; }
+}
+# shows EXPECTED ARGUMENTS...: the change lines of the command are those in EXPECTED.
+shows() {
+    local expected=$1
+    shift
+    printf -- '--- %s\n' "$*"
+    "$BIN" "$@" > "$root/out.txt"
+    cat "$root/out.txt"
+    sed -n '/^[A-Z] /p' "$root/out.txt" | diff "$expected" -
+    unchanged "$*"
+}
+printf '%s\n' 'M base.txt' 'D fresh/new.bin' 'A gone.txt' 'D one.bin' 'D run.sh' 'D two.bin' > "$root/reverse.expected"
+printf '%s\n' 'A alias' 'A base.txt' 'A docs/keep' 'A fresh/new.bin' 'A one.bin' 'A run.sh' 'A two.bin' > "$root/range.expected"
+printf '%s\n' 'A alias' 'A base.txt' 'A docs/keep' 'A gone.txt' > "$root/parent.expected"
+printf '%s\n' 'A fresh/new.bin' > "$root/path.expected"
+: > "$root/empty.expected"
+shows "$root/changes.expected" st
+grep -qxF "$staged_hint" "$root/out.txt"
+shows "$root/changes.expected" diff --summary
+# diff prints no hint.
+cmp "$root/changes.expected" "$root/out.txt"
+shows "$root/changes.expected" diff --summary -r @
+shows "$root/range.expected" diff --summary -r '@-::@'
+shows "$root/changes.expected" diff --summary --from "$BASE"
+shows "$root/changes.expected" diff --summary --from "$BASE" --to @
+shows "$root/empty.expected" diff --summary --to @
+shows "$root/reverse.expected" diff --summary --to "$BASE"
+shows "$root/reverse.expected" diff --summary --from @ --to "$BASE"
+shows "$root/path.expected" diff --summary fresh/new.bin
+shows "$root/changes.expected" diff -T 'status_char ++ " " ++ path ++ "\n"'
+"$BIN" diff --git base.txt > "$root/out.txt"
+cat "$root/out.txt"
+grep -qxF -- '-base' "$root/out.txt"
+grep -qxF "+$(cat "$root/final-base")" "$root/out.txt"
+unchanged 'diff --git base.txt'
+"$BIN" diff --git > "$root/out.txt"
+grep -qxF 'new file mode 100755' "$root/out.txt"
+grep -qxF 'deleted file mode 100644' "$root/out.txt"
+unchanged 'diff --git'
+"$BIN" diff --stat > "$root/out.txt"
+cat "$root/out.txt"
+grep -q '^6 files changed, ' "$root/out.txt"
+unchanged 'diff --stat'
+# An external tool gets the staged file.
+"$BIN" diff --tool cat --config 'merge-tools.cat.diff-args=["$right/base.txt"]' > "$root/out.txt"
+cmp "$root/final-base" "$root/out.txt"
+unchanged 'diff --tool'
+# These forms do not name the staged @. They show committed content.
+shows "$root/parent.expected" diff --summary -r @-
+shows "$root/empty.expected" diff --summary --ignore-working-copy
+shows "$root/empty.expected" diff --summary --at-op @-
+# Several heads with @ are refused while edits are staged.
+if "$BIN" diff --summary -r 'default@|@' > "$root/out.txt" 2> "$root/err.txt"; then exit 1; fi
+cat "$root/err.txt"
+grep -qF 'Cannot show staged edits for several heads that include `@`' "$root/err.txt"
+test ! -s "$root/out.txt"
+unchanged 'diff -r default@|@'
+# A child of @ shows its own committed change, which is empty.
+"$BIN" new --no-edit --ignore-working-copy @
+child=$("$BIN" log --ignore-working-copy -r 'children(@)' --no-graph -T commit_id)
+saved_state > "$root/saved.before"
+shows "$root/empty.expected" diff --summary -r "$child"
+# In an ordinary workspace diff still warns about a file that is too large.
+(
+    cd "$root/repo"
+    head -c 2000 /dev/zero > big.bin
+    "$BIN" diff --summary --config snapshot.max-new-file-size=1000 2> "$root/err.txt"
+    cat "$root/err.txt"
+    grep -qF 'Refused to snapshot some files:' "$root/err.txt"
+    grep -qF 'big.bin' "$root/err.txt"
+    rm big.bin
+)
+echo "STAGED_DIFF_PASS packed=${PACKED_TREES:-0}"
 # commit still saves the staged edits.
 "$BIN" commit -m staged-edits
 "$BIN" project-overlay-status > "$root/snapshot.json"

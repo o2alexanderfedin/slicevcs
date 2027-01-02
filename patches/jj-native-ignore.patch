@@ -181,6 +181,131 @@ index 7bb6fc4..15f2638 100644
              This will increase the maximum file size allowed for new files, for this command only.{extra}
          "
      )?;
+diff --git a/cli/src/commands/diff.rs b/cli/src/commands/diff.rs
+index c69ea9c..5e140ab 100644
+--- a/cli/src/commands/diff.rs
++++ b/cli/src/commands/diff.rs
+@@ -17,6 +17,7 @@ use clap_complete::ArgValueCompleter;
+ use futures::TryStreamExt as _;
+ use futures::future::try_join_all;
+ use itertools::Itertools as _;
++use jj_lib::commit::Commit;
+ use jj_lib::copies::CopyRecords;
+ use jj_lib::merge::Diff;
+ use jj_lib::repo::Repo as _;
+@@ -25,8 +26,10 @@ use tracing::instrument;
+ 
+ use crate::cli_util::CommandHelper;
+ use crate::cli_util::RevisionArg;
++use crate::cli_util::print_snapshot_stats;
+ use crate::cli_util::print_unmatched_explicit_paths;
+ use crate::command_error::CommandError;
++use crate::command_error::user_error;
+ use crate::complete;
+ use crate::diff_util::DiffFormatArgs;
+ use crate::diff_util::check_diff_revset_has_no_gaps;
+@@ -116,13 +119,25 @@ pub(crate) async fn cmd_diff(
+     command: &CommandHelper,
+     args: &DiffArgs,
+ ) -> Result<(), CommandError> {
+-    let workspace_command = command.workspace_helper(ui).await?;
++    let (workspace_command, snapshot_stats, staged_tree) =
++        command.workspace_helper_keeping_staged(ui).await?;
++    print_snapshot_stats(
++        ui,
++        &snapshot_stats,
++        workspace_command.env().path_converter(),
++    )?;
+     let repo = workspace_command.repo();
+     let fileset_expression = workspace_command.parse_file_patterns(ui, &args.paths)?;
+     let matcher = fileset_expression.to_matcher();
+ 
++    // A staged tree takes the place of the tree of `@`.
++    let is_wc_commit =
++        |commit: &Commit| workspace_command.get_wc_commit_id() == Some(commit.id());
++
+     let from_tree;
+     let to_tree;
++    // The staged tree has no commit ID, so its copy records come from the trees.
++    let mut shows_staged = false;
+     let mut copy_records = CopyRecords::default();
+     if args.from.is_some() || args.to.is_some() {
+         let resolve_revision = async |r: &Option<RevisionArg>| {
+@@ -132,11 +147,16 @@ pub(crate) async fn cmd_diff(
+         };
+         let from = resolve_revision(&args.from).await?;
+         let to = resolve_revision(&args.to).await?;
+-        from_tree = from.tree();
+-        to_tree = to.tree();
++        let staged_from = staged_tree.as_ref().filter(|_| is_wc_commit(&from));
++        let staged_to = staged_tree.as_ref().filter(|_| is_wc_commit(&to));
++        shows_staged = staged_from.is_some() || staged_to.is_some();
++        from_tree = staged_from.cloned().unwrap_or_else(|| from.tree());
++        to_tree = staged_to.cloned().unwrap_or_else(|| to.tree());
+ 
+-        let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
+-        copy_records.add_records(records);
++        if !shows_staged {
++            let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
++            copy_records.add_records(records);
++        }
+     } else {
+         let revision_args = args
+             .revisions
+@@ -165,16 +185,47 @@ pub(crate) async fn cmd_diff(
+             .flatten()
+             .unique()
+             .collect_vec();
++        let staged_head = staged_tree
++            .as_ref()
++            .filter(|_| heads.iter().any(|head| is_wc_commit(head)));
++        if staged_head.is_some() && heads.len() > 1 {
++            return Err(user_error(
++                "Cannot show staged edits for several heads that include `@`",
++            )
++            .hinted("Use `-r @`, or use `--from` and `--to`."));
++        }
+         from_tree = merge_commit_trees(repo.as_ref(), &parents).await?;
+-        to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
+-
+-        for p in &parents {
+-            for to in &heads {
+-                let records = get_copy_records(repo.store(), p.id(), to.id(), &matcher).await?;
+-                copy_records.add_records(records);
++        if let Some(tree) = staged_head {
++            shows_staged = true;
++            to_tree = tree.clone();
++        } else {
++            to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
++            // Use records only if their commit pairs match the displayed trees.
++            // Other records can hide a removed file.
++            if let [head] = heads.as_slice()
++                && (parents.len() == 1
++                    || (parents.len() == head.parent_ids().len()
++                        && parents.iter().all(|p| head.parent_ids().contains(p.id()))))
++            {
++                for p in &parents {
++                    let records =
++                        get_copy_records(repo.store(), p.id(), head.id(), &matcher).await?;
++                    copy_records.add_records(records);
++                }
+             }
+         }
+     }
++    if shows_staged {
++        let records = workspace_command
++            .working_copy()
++            .tree_copy_records(&from_tree, &to_tree)
++            .await?;
++        copy_records.add_records(
++            records
++                .into_iter()
++                .filter(|record| matcher.matches(&record.target)),
++        );
++    }
+ 
+     // -T disables both short/long rendering formats, but it might be okay to
+     // enable long format if explicitly specified (assuming -T is for short or
 diff --git a/cli/src/commands/file/track.rs b/cli/src/commands/file/track.rs
 index 9d0e452..deea342 100644
 --- a/cli/src/commands/file/track.rs
