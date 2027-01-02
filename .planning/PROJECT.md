@@ -35,9 +35,8 @@ Saved history is never silently lost or changed: any committed state can be foun
 - ✓ Trusted local pool: independent histories sharing chunks (v0.2.0)
 - ✓ Metadata-only diff between immutable revisions, and a read-only retention inventory (v0.2.0)
 - ✓ One-command pinned bootstrap and locked build (v0.2.0)
-- ✓ Pool lease is released at its final owner (#91, PR #92, merged to `develop`, not released)
+- ✓ Pool lease is released at its final owner (#91, PR #92) — v0.3.2
 - ✓ Native-to-Git mirror with Git-ignore projection and a scoped remote push (v0.3.0)
-
 - ✓ Native `.slicevcsignore` with Git-compatible rules (#87) — v0.3.2
 - ✓ Every third-party crate in a release package has its license notice (#65) — v0.3.1, Phase 6
 - ✓ Documented, tested storage and VCS contract (#6) — Phase 1
@@ -48,7 +47,7 @@ Saved history is never silently lost or changed: any committed state can be foun
 - [ ] Deterministic three-way merge with explicit conflicts (#11)
 - [ ] Rebase, cherry-pick, revert and recovery (#10)
 - [ ] Git mirror remaining acceptance, including rewritten and conflicted history (#71)
-- [ ] Warn when saving files with permissions that cannot be restored (#95, warning only)
+- [ ] Save and restore permissions, owner, group, times, extended attributes and POSIX ACLs (#95, #97)
 
 ### Out of Scope
 
@@ -86,7 +85,9 @@ Saved history is never silently lost or changed: any committed state can be foun
 | Rename/delete and rename/rename are real conflicts | Matches Git; a deletion must not be lost silently | — Pending |
 | Local rewrites are allowed; publishing and mirroring are guarded | Matches Git | — Pending |
 | Projected workspaces open conflicted commits and show markers | Matches Git; must be proven practical in phase 1 | Practical for a fixed read-only mount; Phase 3 proves the rest |
-| Features Jujutsu cannot store are tracked in #95 to #101 | Only the permissions warning from #95 is in v0.4.0 | — Pending |
+| Features Jujutsu cannot store are tracked in #95 to #101 | The user moved file metadata (#95, #97) into v0.4.0 on 2027-01-01 as Phase 2.1; the rest is later | — Pending |
+| `status` and `diff` do not save staged edits in a projected workspace | User choice (2027-01-01); differs from Jujutsu and needs a patch to it | — Pending |
+| `diff-revisions` prints only the new v2 format | A rename is one record; scripts that read v1 must be updated | — Pending |
 | Rename conflicts cover unchanged content only in v0.4.0 | Keeps merge work smaller; no content is lost; #100 tracks the rest | — Pending |
 | Phase 6 (licenses) runs first | The published v0.3.0 package lacks three license texts | ✓ Released in v0.3.1 |
 | GitHub issues stay the source of truth | Avoids a second backlog | — Pending |

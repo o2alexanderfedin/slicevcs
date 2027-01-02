@@ -2,11 +2,11 @@
 
 ## Milestones
 
-- 🚧 **v0.4.0 Local merge and recovery** - Phases 1-6 (in progress)
+- 🚧 **v0.4.0 Local merge and recovery** - Phases 1-6 and 2.1 (in progress)
 
 ## Overview
 
-This milestone lets a user compare, merge, rebase, revert and undo work locally, with explicit conflicts and no lost history. First the rules are written down and the risky cases are run on Linux (Phase 1). Status and diff then gain rename detection (Phase 2), which merge needs (Phase 3). Rewrite and recovery build on the merge rules (Phase 4), and the Git mirror is finished against both (Phase 5). License notices are independent (Phase 6). SliceVCS stays pre-alpha: no phase makes a production, performance or full compatibility claim.
+This milestone lets a user compare, merge, rebase, revert and undo work locally, with explicit conflicts and no lost history. First the rules are written down and the risky cases are run on Linux (Phase 1). Status and diff then gain rename detection (Phase 2), and files keep their permissions, owner, times, attributes and ACLs (Phase 2.1). Merge needs both (Phase 3). Rewrite and recovery build on the merge rules (Phase 4), and the Git mirror is finished against both (Phase 5). License notices are independent (Phase 6). SliceVCS stays pre-alpha: no phase makes a production, performance or full compatibility claim.
 
 ## Phases
 
@@ -15,7 +15,8 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
 - [x] **Phase 1: Contract** - Written rules, contract tests, hosted Rust tests and real Linux runs of the risky cases (#6) (completed 2027-01-01)
-- [ ] **Phase 2: Status and diff** - Renames, tree diff, path history and a warning for permissions that cannot be restored (#4, part of #95)
+- [ ] **Phase 2: Status and diff** - Renames, tree diff, staged comparison and path history (#4)
+- [ ] **Phase 2.1: File metadata** - Permissions, owner, group, times, extended attributes and POSIX ACLs are saved and restored (#95, #97) (INSERTED)
 - [ ] **Phase 3: Merge** - Deterministic three-way merge with explicit conflicts, also in projected workspaces (#11)
 - [ ] **Phase 4: Rewrite and recovery** - Rebase, duplicate, revert and undo with no lost history (#10)
 - [ ] **Phase 5: Git mirror** - The mirror stays correct after merge, rewrite and undo, and its cost is measured (#71)
@@ -57,13 +58,12 @@ Plans:
 ### Phase 2: Status and diff
 **Goal**: A user can see exactly what changed, between revisions and in staged work, including renames
 **Depends on**: Phase 1
-**Requirements**: DIFF-01, DIFF-02, DIFF-03, DIFF-04, DIFF-05, DIFF-06, PERM-01
+**Requirements**: DIFF-01, DIFF-02, DIFF-03, DIFF-04, DIFF-05, DIFF-06
 **Success Criteria** (what must be TRUE):
   1. A user sees added, removed, modified, type and executable-bit changes for text, binary and symlink files in `status`, `diff` and `diff-revisions`, and sees a file renamed without content change as a rename; the results match an independent result (DIFF-01, DIFF-02)
   2. A user in a projected workspace can compare staged changes, and the staged changes are the same afterwards (DIFF-03)
   3. A script gets the same versioned machine-readable output every time for the same two revisions, and a user can list the commits that changed a given path; this list does not follow renames (DIFF-04, DIFF-05)
   4. A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders (DIFF-06)
-  5. A user who saves a file whose permissions cannot be restored (for example mode `600`, which comes back as `644`) gets a warning that names the file, and the save still happens (PERM-01)
 **Plans**: TBD
 
 **Test environment**: Staged comparison needs real FUSE, and the wide and deep tree measurement is a heavy test. Both run on the approved isolated Linux runner.
@@ -72,18 +72,44 @@ Plans:
 - Phase 3 reuses the rename detection from this phase, so put it where merge can call it.
 - Rename detection covers exact content only (DIFF-F2 is later). Compute it on read; store no rename data.
 - `diff-revisions` prints a constant zero for content reads today, so the test must measure reads.
-- PERM-01 is a warning only. Check every path that saves files. Full permission metadata is META-F1.
+- Phase 2.1 adds metadata changes to the v2 diff format before anything is released, so leave room for them.
+
+### Phase 2.1: File metadata (INSERTED)
+**Goal**: A file comes back with the permissions, owner, times, attributes and ACLs it was saved with, or the user is told what could not be restored
+**Depends on**: Phase 2 (metadata changes are shown in the v2 diff format)
+**Requirements**: PERM-01, META-01, META-02, META-03, META-04, META-05, META-06, META-07
+**Success Criteria** (what must be TRUE):
+  1. A user gets modes `600`, `640`, `444` and `755`, and a mode-only change, back after commit, switch, revert and reopen, and a private file is never readable by others at any moment during checkout (META-01, META-02)
+  2. A user gets owner, group, times, the chosen extended attributes and POSIX ACLs back where the system allows it, and a message names each file and value that could not be saved or restored (META-03, META-04, PERM-01)
+  3. A user sees metadata changes in `status`, `diff` and `diff-revisions`, and the same metadata in ordinary workspaces, projected mounts and staged edits (META-05)
+  4. A user with an existing store can keep using it, an older SliceVCS refuses the new format instead of dropping the data, and the decision record has its failure, migration and rollback rule (META-06)
+  5. A user is told what Git import, export and the mirror do with this data; nothing is dropped silently (META-07)
+**Plans**: TBD
+
+**Origin**: Added on 2027-01-01. The user chose to fix #95 and #97 in v0.4.0 instead of only warning.
+
+**Test environment**: Real FUSE, owner changes (root) and ACL tests run on the approved hosted Linux runner.
+
+**Planning notes**:
+- SliceFS already stores mode, owner, group, times and extended attributes for its own files, but SliceVCS passes it only file contents. Research first whether to reuse that metadata store or extend the SliceVCS tree format.
+- Jujutsu's `TreeValue::File` has only an executable flag, and its checkout writes `644` or `755`. Research how metadata reaches its tree, checkout, snapshot and merge code.
+- The metadata must be part of tree identity, or a metadata-only change would not be a change. DIFF-06 must stay true.
+- Decide with the user: whether times count as a change (they differ on every checkout), how users and groups map on another machine, which attribute namespaces are saved, and how secrets in attributes are handled.
+- Restoring an old ACL must not give back access that was later removed (#14).
+- Define the metadata merge rules here; Phase 3 implements them.
+- Hard links (#96), empty folders (#98) and non-UTF-8 names (#99) are not in this phase.
 
 ### Phase 3: Merge
 **Goal**: A user gets the same result from the same merge every time, and every conflict the contract defines is shown and can be resolved or undone
-**Depends on**: Phase 1 and Phase 2 (merge needs rename detection to report rename/delete and rename/rename), plus the entry gate below
-**Requirements**: MERG-01, MERG-02, MERG-03, MERG-04, MERG-05, MERG-06, MERG-07, MERG-08, IGNR-01
+**Depends on**: Phase 1, Phase 2 (merge needs rename detection to report rename/delete and rename/rename) and Phase 2.1 (metadata merge rules), plus the entry gate below
+**Requirements**: MERG-01, MERG-02, MERG-03, MERG-04, MERG-05, MERG-06, MERG-07, MERG-08, MERG-09, IGNR-01
 **Success Criteria** (what must be TRUE):
   1. A user who merges two different edits of a binary file (a NUL byte on any side) gets a conflict, also through `rebase` and `revert` (MERG-01)
   2. A user gets a conflict when one side renames a file without changing its content and the other side deletes it, or renames it to a different name (MERG-02, MERG-03)
   3. A user gets the documented result for separate edits, overlapping text, edit/delete, rename/edit, file/folder/symlink type change, executable bit and two merge bases, and the same merged tree whatever their personal merge settings are (MERG-04, MERG-05)
   4. A user in a projected workspace can open a conflicted commit (markers in text files, their own version of binary files), then resolve the conflict, or undo the merge and return to the exact earlier state (MERG-06, MERG-07)
   5. A user cannot publish or mirror a head that has an unresolved conflict in itself; conflicted ancestors are handled as the decision record defines (MERG-08)
+  6. A user who merges different metadata changes to the same file gets the documented result, and never wider access than both sides allow without being told (MERG-09)
 **Plans**: TBD
 
 **Known limit** (accepted by the user on 2027-01-01): if one side renames and edits a file and the other deletes it, there is no conflict and the renamed file stays. Document and test this. #100 tracks the full behavior.
@@ -156,12 +182,13 @@ Plans:
 ## Progress
 
 **Execution Order:**
-Phases 6 and 1 are complete. Then 2, 3, 4, 5.
+Phases 6 and 1 are complete. Then 2, 2.1, 3, 4, 5.
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Contract | 7/7 | Complete    | 2027-01-01 |
 | 2. Status and diff | 0/TBD | Not started | - |
+| 2.1. File metadata | 0/TBD | Not started | - |
 | 3. Merge | 0/TBD | Not started | - |
 | 4. Rewrite and recovery | 0/TBD | Not started | - |
 | 5. Git mirror | 0/TBD | Not started | - |
