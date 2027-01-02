@@ -106,6 +106,28 @@ B=$(id @-)
 mv f g
 printf '%s\n' 'R {f => g}' > "$root/common.expected"
 merge_shows "$root/common.expected"
+# Three parents: all hold `f`, and only the first holds `h`.
+repo three
+printf 'same\n' > f
+"$BIN" commit -m base
+BASE=$(id @-)
+printf 'only in one\n' > h
+"$BIN" commit -m one
+A=$(id @-)
+"$BIN" new "$BASE"
+printf 'b\n' > b
+"$BIN" commit -m two
+B=$(id @-)
+"$BIN" new "$BASE"
+printf 'c\n' > c
+"$BIN" commit -m three
+C=$(id @-)
+"$BIN" new "$A" "$B" "$C"
+test "$("$BIN" log --no-graph -r @ -T 'parents.len()')" = 3
+mv f g
+mv h i
+printf '%s\n' 'R {f => g}' 'D h' 'A i' > "$root/three.expected"
+merge_shows "$root/three.expected"
 # A merged branch that moved a file: the range compares the parent and the merge.
 repo branch
 printf 'same\n' > x

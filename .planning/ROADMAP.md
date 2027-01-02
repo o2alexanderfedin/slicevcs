@@ -92,6 +92,8 @@ Plans:
   5. A user is told what Git import, export and the mirror do with this data; nothing is dropped silently (META-07)
 **Plans**: TBD
 
+**Exists already** (checked in the code on 2027-01-01): nothing in SliceVCS. Projected mounts refuse a new file with a mode other than `644` or `755`.
+
 **Origin**: Added on 2027-01-01. The user chose to fix #95 and #97 in v0.4.0 instead of only warning.
 
 **Test environment**: Real FUSE, owner changes (root) and ACL tests run on the approved hosted Linux runner.
@@ -118,11 +120,17 @@ Plans:
   6. A user who merges different metadata changes to the same file gets the documented result, and never wider access than both sides allow without being told (MERG-09)
 **Plans**: TBD
 
+**Exists already** (checked in the code on 2027-01-01; plan only what is missing):
+- Clean merges, text conflicts and the rename/edit conflict work on all four store formats (`tests/contract_merge_cases.sh`).
+- `mirror sync` refuses a conflicted commit anywhere in the history that it converts. `publish-ref` checks only the commit that it publishes.
+- Conflict markers worked in a throwaway prototype of a read-only mount. It is not merged.
+- IGNR-01 is done (v0.3.2).
+
 **Known limit** (accepted by the user on 2027-01-01): if one side renames and edits a file and the other deletes it, there is no conflict and the renamed file stays. Document and test this. #100 tracks the full behavior.
 
 **Entry gate** (check before this phase starts):
-- PR #90 is merged into `develop`, so a user can control native tracking with `.slicevcsignore` using Git-compatible rules, also on a real writable FUSE mount (IGNR-01). The binary conflict patch reuses that PR's Jujutsu patch method. Another session owns this work: this phase has no plan for IGNR-01 and does not touch that branch. The PR was an open draft on 2027-01-01.
-- The Phase 1 answer on conflict markers is yes, or the user has decided what changes in MERG-06 and MERG-07.
+- Done: PR #90 is merged and released in v0.3.2, so a user can control native tracking with `.slicevcsignore` (IGNR-01). This phase has no plan for IGNR-01. The binary conflict patch reuses the Jujutsu patch method of that PR.
+- Done: the Phase 1 answer on conflict markers is yes.
 
 **Test environment**: Projected workspace tests need real FUSE on the approved isolated Linux runner. Builds with the patched Jujutsu are heavy builds and run there too.
 
@@ -146,6 +154,13 @@ Plans:
   5. A user can list and read staged overlay edits after the base commit is rewritten or hidden (RCVR-08)
 **Plans**: TBD
 
+**Exists already** (checked in the code on 2027-01-01; plan only what is missing):
+- Rebase, `undo`, `redo` and `op restore` are used in the contract tests, and old commits stay available by ID.
+- `publish-ref` moves a bookmark only forward. There is no override.
+- Interrupted rebases recovered in the tests, but can leave a second version of a commit.
+- `duplicate` and `revert` come from Jujutsu. No SliceVCS test runs them.
+- No command lists staged overlay edits, and no command warns before a published commit is rewritten.
+
 **Test environment**: Interruption tests and overlay tests with real FUSE run on the approved isolated Linux runner.
 
 **Planning notes**:
@@ -166,6 +181,13 @@ Plans:
   4. A user is told before the sync when a rewrite would drop a force-added file from the mirror (MIRR-04)
   5. A maintainer can read measurements of full and incremental mirroring: time, objects, bytes, cache hits, disk, memory and network (MIRR-05)
 **Plans**: TBD
+
+**Exists already** (released since v0.3.0, checked in the code on 2027-01-01; plan only what is missing):
+- Local mirror, remote push without force, durable retry, supervisor, and hosted tests for all of them. Issue #71 records a trial with a real GitHub repository.
+- MIRR-01: `tests/git_native_mirror.sh` checks the parents of a mirrored merge in mode `full`.
+- MIRR-02: after `undo`, `mirror sync` refuses and the Git ref does not move, but `mirror status` shows no problem (`tests/contract_mirror_undo.sh`).
+- MIRR-03: replaced work is marked `superseded`. No test has a rewrite and a restart together.
+- MIRR-04 and MIRR-05: nothing exists.
 
 **Test environment**: Mirror acceptance runs and measurements run on the approved isolated Linux runner.
 
@@ -195,7 +217,7 @@ Phases 6 and 1 are complete. Then 2, 2.1, 3, 4, 5.
 | 1. Contract | 7/7 | Complete    | 2027-01-01 |
 | 2. Status and diff | 4/4 | In Progress | - |
 | 2.1. File metadata | 0/TBD | Not started | - |
-| 3. Merge | 0/TBD | Not started | - |
-| 4. Rewrite and recovery | 0/TBD | Not started | - |
-| 5. Git mirror | 0/TBD | Not started | - |
+| 3. Merge | 0/TBD | Partly built, not planned | - |
+| 4. Rewrite and recovery | 0/TBD | Partly built, not planned | - |
+| 5. Git mirror | 0/TBD | Mostly built, not planned | - |
 | 6. Licenses | PR #104 | Complete (v0.3.1) | 2027-01-01 |
