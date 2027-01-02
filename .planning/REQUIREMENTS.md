@@ -67,9 +67,9 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 ### Packaging (#65)
 
-- [ ] **PACK-01**: A user of a release package finds the license text for every third-party crate, including `ratatui-termina`, `vtparse` and `wezterm-input-types`
-- [ ] **PACK-02**: A maintainer's packaging run fails when any crate has no notice; SliceFS crates are accepted only through an explicit named group
-- [ ] **PACK-03**: A contributor gets hosted tests of the license check
+- [x] **PACK-01**: A user of a release package finds the license text for every third-party crate, including `ratatui-termina`, `vtparse` and `wezterm-input-types`
+- [x] **PACK-02**: A maintainer's packaging run fails when any crate has no notice; SliceFS crates are accepted only through an explicit named group
+- [x] **PACK-03**: A contributor gets hosted tests of the license check
 
 ## Future Requirements
 
@@ -140,9 +140,9 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | MIRR-05 | Phase 5 | Pending |
 | PERM-01 | Phase 2 | Pending |
 | IGNR-01 | Phase 3 | Pending |
-| PACK-01 | Phase 6 | Pending |
-| PACK-02 | Phase 6 | Pending |
-| PACK-03 | Phase 6 | Pending |
+| PACK-01 | Phase 6 | Complete |
+| PACK-02 | Phase 6 | Complete |
+| PACK-03 | Phase 6 | Complete |
 
 **Coverage:**
 - v1 requirements: 39 total

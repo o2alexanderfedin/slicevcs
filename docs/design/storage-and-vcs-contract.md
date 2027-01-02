@@ -180,9 +180,8 @@ with another first byte is read without a check of its content hash (see the
 table). An extra field in a receipt or in the import manifest is also accepted
 (read in the code, not tested).
 
-The Failure column is what the code does today. **The Migration and Rollback
-columns are proposed text that still needs the user's confirmation.** "The
-writing version" means the SliceVCS version that wrote the data.
+The Failure column is what the code does today. "The writing version" means the
+SliceVCS version that wrote the data.
 
 Evidence: `contract_refusal` names inputs of
 [the refusal script](../../tests/contract_refusal.sh)
@@ -232,4 +231,3 @@ with the newer version.
 | After an interrupted rebase, `workspace update-stale` can move a staged edit into a second, divergent commit without naming the file. Should it name the file and the way back? | 4 |
 | Store refusals begin with Jujutsu's general text "The repository appears broken or inaccessible", and the cause line names the real reason. Some state messages name no file or version. Should the text be clearer? | Not assigned |
 | Should the known exceptions in [Saved formats](#saved-formats) be refused? | Not assigned |
-| Is the proposed Migration and Rollback text right? | 1 |

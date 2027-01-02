@@ -57,4 +57,4 @@ All five checks passed on `bfc9417`. Later commits change only documents.
 - [Contract on Linux](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53184318126): CONT-01, CONT-05
 - CONT-03 and CONT-06: the code review compared the record with the code.
 
-**Approval:** automated checks passed; the manual verification above waits for the user
+**Approval:** automated checks passed; the user accepted the rules on 2027-01-01

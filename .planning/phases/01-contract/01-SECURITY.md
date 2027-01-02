@@ -29,7 +29,7 @@ The descriptions of the threats are in the plan files. Open threats below
 | T-01-13 | high | mitigate | closed | 16 refusal tests pass |
 | T-01-14 | high | mitigate | closed | 50 inputs refused twice, with unchanged files |
 | T-01-15 | low | accept | closed | Lock files do not change saved data |
-| T-01-16 | medium | mitigate | open | Each rule has a mark and evidence. **Open:** the user has not read the record yet |
+| T-01-16 | medium | mitigate | closed | Each rule has a mark and evidence. The user accepted the rules |
 | T-01-17 | high | mitigate | closed | Text check passed on documents, scripts and PR text |
 | T-01-18 | high | mitigate | closed | No rule tells a user to edit a marker or state file |
 | T-01-19 | medium | accept | closed | Test and record show the ignored field |

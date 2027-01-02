@@ -19,7 +19,7 @@ This milestone lets a user compare, merge, rebase, revert and undo work locally,
 - [ ] **Phase 3: Merge** - Deterministic three-way merge with explicit conflicts, also in projected workspaces (#11)
 - [ ] **Phase 4: Rewrite and recovery** - Rebase, duplicate, revert and undo with no lost history (#10)
 - [ ] **Phase 5: Git mirror** - The mirror stays correct after merge, rewrite and undo, and its cost is measured (#71)
-- [ ] **Phase 6: Licenses** - Every third-party crate in a release package has its license notice (#65)
+- [x] **Phase 6: Licenses** - Every third-party crate in a release package has its license notice (#65)
 
 ## Phase Details
 
