@@ -4,18 +4,17 @@ milestone: v0.4.0
 milestone_name: Local merge and recovery
 current_phase: 2
 current_phase_name: Status and diff
-status: planning
-stopped_at: Phase 1 complete, ready to plan Phase 2
-last_updated: "2027-01-02T02:12:37.835Z"
+status: verifying
+stopped_at: Completed 02-04-PLAN.md
+last_updated: "2027-01-02T08:00:06.571Z"
 last_activity: 2027-01-01
-last_activity_desc: Phase 1 complete, transitioned to Phase 2
-state_head: b6544f37e8a6db0626c7668eaa5bc6eb1628163d
+last_activity_desc: Phase 2 execution started
+state_head: 00cffe1731887cfb854e6a0e60b430364584c9db
 progress:
-  total_phases: 6
-  completed_phases: 1
-  total_plans: 7
-  completed_plans: 7
-  percent: 17
+  total_phases: 7
+  completed_phases: 2
+  total_plans: 11
+  completed_plans: 11
 ---
 
 # Project State
@@ -25,14 +24,14 @@ progress:
 See: .planning/PROJECT.md (updated 2027-01-01)
 
 **Core value:** Saved history is never silently lost or changed.
-**Current focus:** Phase 01 — Contract
+**Current focus:** Phase 2 — Status and diff
 
 ## Current Position
 
-Phase: 2 — Status and diff
-Plan: Not started
-Status: Ready to plan
-Last activity: 2027-01-01 — Phase 1 complete, transitioned to Phase 2
+Phase: 2 (Status and diff) — EXECUTING
+Plan: 4 of 4
+Status: All plans executed — ready for verification
+Last activity: 2027-01-01 — Phase 2 execution started
 
 Progress: [██░░░░░░░░] 17%
 
@@ -63,6 +62,10 @@ Progress: [██░░░░░░░░] 17%
 | Phase 01 P05 | 12 min | 2 tasks | 10 files |
 | Phase 01 P06 | 15 min | 2 tasks | 1 files |
 | Phase 01 P07 | 11 min | 2 tasks | 2 files |
+| Phase 02 P01 | 38 min | 3 tasks | 11 files |
+| Phase 02 P02 | 39 min | 3 tasks | 9 files |
+| Phase 02 P03 | 50 min | 2 tasks | 5 files |
+| Phase 02 P04 | 55 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -86,6 +89,13 @@ Recent decisions affecting current work:
 - [Phase 01]: A publication receipt with an unknown name is ignored, not refused; a new receipt name must also read v1
 - [Phase 01]: The storage and VCS contract is docs/design/storage-and-vcs-contract.md; a new saved format version needs a failure, migration and rollback rule there first
 - [Phase 01]: The Migration and Rollback text for each saved format is accepted by the user (2027-01-01)
+- [Phase 02]: The type of working copy decides the staged view of status and diff, not what is staged at that time
+- [Phase 02]: diff -r asks for copy records only if the commit pairs match the trees that it shows
+- [Phase 02]: Renames are computed on each read from content IDs; the empty content ID comes from put_all of no bytes into a chunk store in RAM
+- [Phase 02]: A merge pairs renames only among changes that every parent has, so no removed path is hidden
+- [Phase 02]: diff-revisions prints slicevcs-metadata-diff-v2; counts.changes is the number of printed records, so a rename counts once
+- [Phase 02]: A content read is one open of file content by the backend; SLICEVCS_REPORT_CONTENT_READS=1 prints the count as a test aid
+- [Phase 02]: Path history needs no new command: log PATH and files() give the commits that changed a path
 
 ### Pending Todos
 
@@ -109,6 +119,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T18:18:47.712Z
-Stopped at: Phase 1 complete, ready to plan Phase 2
+Last session: 2027-01-02T08:00:06.301Z
+Stopped at: Completed 02-04-PLAN.md
 Resume file: None

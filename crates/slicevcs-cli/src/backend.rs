@@ -1,14 +1,17 @@
 //! Jujutsu backend adapter. File content is native SliceFS; metadata uses the
 //! pinned interim SimpleBackend until the production metadata milestone.
-use std::{fmt, io, path::{Path, PathBuf}, pin::Pin, sync::Arc, time::SystemTime};
+use std::{collections::HashMap, fmt, io, path::{Path, PathBuf}, pin::Pin, sync::{Arc, OnceLock, atomic::{AtomicU64, Ordering}}, time::SystemTime};
 use async_trait::async_trait;
-use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::BoxStream};
+use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::{self, BoxStream, StreamExt, TryStreamExt}};
 use jj_core::object_id::ObjectId;
 use jj_lib::{
     backend::{Backend, BackendError, BackendInitError, BackendLoadError, BackendResult, ChangeId,
-        Commit, CommitId, CopyHistory, CopyId, CopyRecord, FileId, RelatedCopy, SigningFn, SymlinkId, Tree, TreeId},
+        Commit, CommitId, CopyHistory, CopyId, CopyRecord, FileId, RelatedCopy, SigningFn, SymlinkId, Tree, TreeId,
+        TreeValue},
+    merge::Merge,
     repo_path::{RepoPath, RepoPathBuf},
 };
+use crate::renames::{self, Change, CollectError, Counts, Limits};
 use jj_simple_stores::simple_backend::SimpleBackend;
 use chunk_store::{ChunkStore, Options};
 use slicefs::content;
@@ -20,6 +23,11 @@ thread_local!{
 }
 #[cfg(test)]
 pub(crate) fn take_file_read_trace()->Vec<String>{FILE_READ_TRACE.with(|trace|std::mem::take(&mut *trace.borrow_mut()))}
+// The number of times that this process opened a file or read a symlink target
+// through the backend. The diff commands report it.
+static CONTENT_READS: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn content_reads() -> u64 { CONTENT_READS.load(Ordering::Relaxed) }
+
 fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError {
     BackendError::Other(e.into())
 }
@@ -28,6 +36,8 @@ fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError
 pub(crate) trait Content: Send + Sync {
     fn writer(&self) -> Box<dyn ContentWriter + '_>;
     fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>>;
+    // The key of empty content. No content is read to get it.
+    fn empty_key(&self) -> io::Result<[u8; 33]>;
     // None for content that is not in a chunk store.
     fn chunk_store(&self) -> Option<&ChunkStore> { None }
 }
@@ -49,6 +59,15 @@ impl Content for SliceContent {
     fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>> {
         let reader = content::Reader::open(&self.0, &ObjectKey(key))?;
         Ok(Box::new(SliceReader { chunks: self.0.clone(), reader }))
+    }
+    fn empty_key(&self) -> io::Result<[u8; 33]> {
+        // Computed in RAM, so the repository gets no object. One value serves
+        // all stores, because they all use the default chunk store options.
+        static KEY: OnceLock<[u8; 33]> = OnceLock::new();
+        if let Some(key) = KEY.get() { return Ok(*key); }
+        let chunks = ChunkStore::in_memory().map_err(io::Error::other)?;
+        let key = content::put_all(&chunks, &[])?.0;
+        Ok(*KEY.get_or_init(|| key))
     }
     fn chunk_store(&self) -> Option<&ChunkStore> { Some(&self.0) }
 }
@@ -180,6 +199,67 @@ impl SliceBackend {
     pub(crate) fn standalone_chunk_path(&self) -> Option<PathBuf> {
         (!self.readonly && self.pool_guard.is_none()).then(|| self.path.join("slice-chunks"))
     }
+    pub(crate) fn empty_file_id(&self) -> io::Result<FileId> {
+        self.content.empty_key().map(|key| FileId::from_bytes(&key))
+    }
+    // Copy records of the exact renames, computed on each read. Nothing is saved.
+    async fn commit_rename_records(&self, paths: Option<Vec<RepoPathBuf>>, root: &CommitId, head: &CommitId)
+        -> BackendResult<Vec<CopyRecord>> {
+        let head_commit = self.read_commit(head).await?;
+        let Some(after) = head_commit.root_tree.as_resolved() else { return Ok(Vec::new()); };
+        // `log` and `show` ask once for each parent of a merge. Each parent gets
+        // the same records.
+        let parents = &head_commit.parents;
+        let sources = if parents.len() > 1 && parents.contains(root) { parents.as_slice() } else { std::slice::from_ref(root) };
+        let mut from = Vec::new();
+        for id in sources {
+            let Some(tree) = self.read_commit(id).await?.root_tree.as_resolved().cloned() else { return Ok(Vec::new()); };
+            from.push(tree);
+        }
+        let mut records = self.rename_records(&from, after, root, head).await?;
+        if let Some(paths) = paths { records.retain(|record| paths.contains(&record.target)); }
+        Ok(records)
+    }
+    // A merge is shown against the joined tree of its parents. Only paths that
+    // are removed or added against every parent are paired. Other records can
+    // hide a removed file.
+    async fn rename_records(&self, from: &[TreeId], after: &TreeId, root: &CommitId, head: &CommitId)
+        -> BackendResult<Vec<CopyRecord>> {
+        let mut common: Option<Vec<Change>> = None;
+        for before in from {
+            let Some(changes) = self.tree_changes(before, after).await? else { return Ok(Vec::new()); };
+            match &mut common {
+                None => common = Some(changes),
+                Some(common) => {
+                    let by_path: HashMap<&RepoPathBuf, &Change> =
+                        changes.iter().map(|change| (&change.path, change)).collect();
+                    common.retain(|change| by_path.get(&change.path).is_some_and(|other| change.agrees(other)));
+                }
+            }
+        }
+        self.records(&common.unwrap_or_default(), root, head)
+    }
+    // None if a limit is passed: a command must still work for such trees.
+    async fn tree_changes(&self, before: &TreeId, after: &TreeId) -> BackendResult<Option<Vec<Change>>> {
+        match renames::collect(self, before, after, &Limits::default(), &mut Counts::default()).await {
+            Ok(changes) => Ok(Some(changes)),
+            Err(CollectError::Limit) => Ok(None),
+            Err(CollectError::Read(e)) => Err(e),
+        }
+    }
+    fn records(&self, changes: &[Change], root: &CommitId, head: &CommitId) -> BackendResult<Vec<CopyRecord>> {
+        let empty = self.empty_file_id().map_err(other)?;
+        Ok(renames::pair(changes, &empty).into_iter().filter_map(|(removed, added)| {
+            let source_file = match removed.before.as_ref()? {
+                TreeValue::File { id, .. } => id.clone(),
+                // The field has the file ID type. The display does not read it.
+                TreeValue::Symlink(id) => FileId::from_bytes(id.as_bytes()),
+                _ => return None,
+            };
+            Some(CopyRecord { target: added.path.clone(), target_commit: head.clone(),
+                source: removed.path.clone(), source_file, source_commit: root.clone() })
+        }).collect())
+    }
     // Projection refresh and retention need the chunk store itself.
     pub(crate) fn chunks(&self) -> Option<&ChunkStore> { self.content.chunk_store() }
     fn ensure_writable(&self)->BackendResult<()> {
@@ -225,6 +305,7 @@ impl Backend for SliceBackend {
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
+        CONTENT_READS.fetch_add(1, Ordering::Relaxed);
         let reader = self.content.reader(bytes)
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
         Ok(Box::pin(AllowStdIo::new(StreamReader { reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))
@@ -242,7 +323,10 @@ impl Backend for SliceBackend {
         Ok(FileId::from_bytes(&key))
     }
 
-    async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> { self.meta.read_symlink(p,id).await }
+    async fn read_symlink(&self, p: &RepoPath, id: &SymlinkId) -> BackendResult<String> {
+        CONTENT_READS.fetch_add(1, Ordering::Relaxed);
+        self.meta.read_symlink(p,id).await
+    }
     async fn write_symlink(&self, p: &RepoPath, target: &str) -> BackendResult<SymlinkId> { self.ensure_writable()?; self.meta.write_symlink(p,target).await }
     async fn read_copy(&self, id: &CopyId) -> BackendResult<CopyHistory> { self.meta.read_copy(id).await }
     async fn write_copy(&self, c: &CopyHistory) -> BackendResult<CopyId> { self.ensure_writable()?; self.meta.write_copy(c).await }
@@ -268,7 +352,19 @@ impl Backend for SliceBackend {
     async fn read_commit(&self, id: &CommitId) -> BackendResult<Commit> { self.meta.read_commit(id).await }
     async fn write_commit(&self, c: Commit, sign: Option<&mut SigningFn>) -> BackendResult<(CommitId, Commit)> { self.ensure_writable()?; self.meta.write_commit(c,sign).await }
     fn get_copy_records(&self, p: Option<&[RepoPathBuf]>, root: &CommitId, head: &CommitId) -> BackendResult<BoxStream<'_,BackendResult<CopyRecord>>> {
-        self.meta.get_copy_records(p,root,head)
+        let (paths, root, head) = (p.map(<[_]>::to_vec), root.clone(), head.clone());
+        Ok(stream::once(async move {
+            let records = self.commit_rename_records(paths, &root, &head).await?;
+            Ok::<_, BackendError>(stream::iter(records.into_iter().map(Ok::<_, BackendError>)))
+        }).try_flatten().boxed())
+    }
+    async fn tree_copy_records(&self, from: &[Merge<TreeId>], to: &Merge<TreeId>) -> BackendResult<Option<Vec<CopyRecord>>> {
+        let from: Option<Vec<TreeId>> = from.iter().map(|tree| tree.as_resolved().cloned()).collect();
+        // A conflicted tree shows no renames.
+        let (Some(from), Some(to)) = (from, to.as_resolved()) else { return Ok(Some(Vec::new())); };
+        // The display does not read the commit IDs of the records.
+        let root = self.root_commit_id();
+        self.rename_records(&from, to, root, root).await.map(Some)
     }
     async fn gc(&self, _heads: &[CommitId], _keep_newer: SystemTime) -> BackendResult<()> {
         // Refuse maintenance instead of silently reporting collection success.
@@ -319,12 +415,12 @@ mod content_contract {
     use super::*;
     use std::{collections::HashSet, sync::Mutex};
     use futures::executor::block_on;
-    use jj_lib::{backend::{MillisSinceEpoch, Signature, Timestamp, TreeValue}, merge::Merge,
+    use jj_lib::{backend::{MillisSinceEpoch, Signature, Timestamp}, merge::Merge,
         repo_path::RepoPathComponentBuf};
 
     // Keeps content in memory. A key holds the index of the first equal block.
     #[derive(Default)]
-    struct FakeContent(Mutex<Vec<Arc<[u8]>>>);
+    pub(super) struct FakeContent(Mutex<Vec<Arc<[u8]>>>);
     fn fake_key(index: usize) -> [u8; 33] {
         let mut key = [0; 33];
         key[..8].copy_from_slice(&(index as u64).to_le_bytes());
@@ -340,6 +436,7 @@ mod content_contract {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such content"))?;
             Ok(Box::new(FakeReader(blocks[index].clone())))
         }
+        fn empty_key(&self) -> io::Result<[u8; 33]> { self.writer().finish() }
     }
     struct FakeWriter<'a> { store: &'a FakeContent, bytes: Vec<u8> }
     impl ContentWriter for FakeWriter<'_> {
@@ -369,7 +466,7 @@ mod content_contract {
     }
     impl SliceBackend {
         // As `init`, but with the given content and no pool.
-        fn with_content(path: &Path, packed_mode: bool, content: Arc<dyn Content>) -> Self {
+        pub(super) fn with_content(path: &Path, packed_mode: bool, content: Arc<dyn Content>) -> Self {
             let meta = SimpleBackend::init(path);
             let packed = packed_mode.then(|| crate::packed_trees::PackedTrees::init(path).unwrap());
             Self { meta, content, path: path.to_owned(), packed,
@@ -486,6 +583,7 @@ mod content_contract {
     // Run the suite, then read the largest file with the backend gone.
     fn run(backend: SliceBackend) -> Saved {
         let saved = suite(&backend);
+        assert_eq!(backend.empty_file_id().unwrap(), saved.files[0].0, "empty file");
         let (id, bytes) = &saved.files[4];
         let reader = open(&backend, id).unwrap();
         drop(backend);
@@ -524,4 +622,111 @@ mod content_contract {
     #[cfg(unix)]
     #[test]
     fn slicefs_format_6() { slicefs_store(true, true, 6) }
+}
+
+// Copy records of merges, conflicts and limits, with content in memory.
+#[cfg(test)]
+mod rename_tests {
+    use super::{*, content_contract::FakeContent};
+    use futures::executor::block_on;
+    use jj_lib::{backend::{MillisSinceEpoch, Signature, Timestamp}, merge::Merge,
+        repo_path::RepoPathComponentBuf};
+
+    fn repository() -> (tempfile::TempDir, SliceBackend) {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = SliceBackend::with_content(dir.path(), false, Arc::new(FakeContent::default()));
+        (dir, backend)
+    }
+    fn save(backend: &SliceBackend, entries: Vec<(&str, TreeValue)>) -> TreeId {
+        let tree = Tree::from_sorted_entries(entries.into_iter()
+            .map(|(name, value)| (RepoPathComponentBuf::new(name.to_owned()).unwrap(), value))
+            .collect());
+        block_on(backend.write_tree(RepoPath::root(), &tree)).unwrap()
+    }
+    fn file(backend: &SliceBackend, bytes: &str) -> TreeValue {
+        let mut input = futures::io::Cursor::new(bytes.as_bytes());
+        let id = block_on(backend.write_file(RepoPath::root(), &mut input)).unwrap();
+        TreeValue::File { id, executable: false, copy_id: CopyId::placeholder() }
+    }
+    // A tree of files, given as (name, content) in name order.
+    fn files(backend: &SliceBackend, entries: &[(&str, &str)]) -> TreeId {
+        let entries = entries.iter().map(|&(name, bytes)| (name, file(backend, bytes))).collect();
+        save(backend, entries)
+    }
+    fn commit(backend: &SliceBackend, parents: &[&CommitId], root_tree: Merge<TreeId>) -> CommitId {
+        let signature = Signature { name: "renames".into(), email: "renames".into(),
+            timestamp: Timestamp { timestamp: MillisSinceEpoch(1000), tz_offset: 0 } };
+        let commit = Commit {
+            parents: if parents.is_empty() { vec![backend.root_commit_id().clone()] }
+                else { parents.iter().map(|&id| id.clone()).collect() },
+            predecessors: vec![], root_tree, conflict_labels: Merge::resolved(String::new()),
+            change_id: ChangeId::from_bytes(&[7; 16]), description: "renames".into(),
+            author: signature.clone(), committer: signature, secure_sig: None,
+        };
+        block_on(backend.write_commit(commit, None)).unwrap().0
+    }
+    fn records(backend: &SliceBackend, root: &CommitId, head: &CommitId) -> Vec<String> {
+        let stream = backend.get_copy_records(None, root, head).unwrap();
+        block_on(stream.try_collect::<Vec<_>>()).unwrap().into_iter()
+            .map(|r| format!("{}>{}", r.source.as_internal_file_string(), r.target.as_internal_file_string()))
+            .collect()
+    }
+
+    #[test]
+    fn merge_with_equal_bytes() {
+        let (_dir, backend) = repository();
+        let left = commit(&backend, &[], Merge::resolved(files(&backend, &[("x", "same")])));
+        let right = commit(&backend, &[], Merge::resolved(files(&backend, &[("y", "same")])));
+        let merge = commit(&backend, &[&left, &right], Merge::resolved(files(&backend, &[("z", "same")])));
+        assert!(records(&backend, &left, &merge).is_empty());
+        assert!(records(&backend, &right, &merge).is_empty());
+    }
+
+    #[test]
+    fn merge_renames_common_file() {
+        let (_dir, backend) = repository();
+        let left = commit(&backend, &[], Merge::resolved(files(&backend, &[("a", "a"), ("f", "same")])));
+        let right = commit(&backend, &[], Merge::resolved(files(&backend, &[("b", "b"), ("f", "same")])));
+        let merge = commit(&backend, &[&left, &right],
+            Merge::resolved(files(&backend, &[("a", "a"), ("b", "b"), ("g", "same")])));
+        assert_eq!(records(&backend, &left, &merge), ["f>g"]);
+        assert_eq!(records(&backend, &right, &merge), ["f>g"]);
+    }
+
+    #[test]
+    fn unresolved_root_gives_nothing() {
+        let (_dir, backend) = repository();
+        let before = files(&backend, &[("f", "same")]);
+        let after = files(&backend, &[("g", "same")]);
+        let conflict = Merge::from_vec(vec![before.clone(), before.clone(), after.clone()]);
+        let base = commit(&backend, &[], Merge::resolved(before.clone()));
+        let conflicted = commit(&backend, &[], conflict.clone());
+        // The same trees give a record if both roots are resolved.
+        let child = commit(&backend, &[&base], Merge::resolved(after.clone()));
+        assert_eq!(records(&backend, &base, &child), ["f>g"]);
+        let conflicted_head = commit(&backend, &[&base], conflict);
+        assert!(records(&backend, &base, &conflicted_head).is_empty());
+        let conflicted_root = commit(&backend, &[&conflicted], Merge::resolved(after.clone()));
+        assert!(records(&backend, &conflicted, &conflicted_root).is_empty());
+        let merge = commit(&backend, &[&base, &conflicted], Merge::resolved(after));
+        assert!(records(&backend, &base, &merge).is_empty());
+        assert!(records(&backend, &conflicted, &merge).is_empty());
+    }
+
+    #[test]
+    fn passed_limit_gives_nothing() {
+        let (_dir, backend) = repository();
+        // `x` moves to `y`, and a file below a chain of `depth` folders changes.
+        let result = |depth: usize| {
+            let chain = |bytes: &str| (0..depth).fold(file(&backend, bytes),
+                |value, _| TreeValue::Tree(save(&backend, vec![("d", value)])));
+            let before = save(&backend, vec![("d", chain("one")), ("x", file(&backend, "same"))]);
+            let after = save(&backend, vec![("d", chain("two")), ("y", file(&backend, "same"))]);
+            let base = commit(&backend, &[], Merge::resolved(before));
+            let head = commit(&backend, &[&base], Merge::resolved(after));
+            records(&backend, &base, &head)
+        };
+        assert_eq!(result(3), ["x>y"]);
+        assert!(result(Limits::default().depth + 1).is_empty());
+    }
 }

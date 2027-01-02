@@ -18,6 +18,7 @@ slicevcs project-overlay-status
 slicevcs project-read src/new.txt
 slicevcs project-remove src/new.txt
 slicevcs status
+slicevcs diff
 slicevcs commit -m 'Capture projected edits'
 ```
 
@@ -33,11 +34,43 @@ removed, as in ordinary tree-based VCS representations.
 
 `project-read` and the existing read-only `project-mount` consult the staged
 root whenever one is present. They still do not grant writes via FUSE.
-A normal Jujutsu command that snapshots the working copy (e.g. status) may
-record local changes into operation history; commit then records the revision
-through the standard existing Jujutsu workflow. `project-overlay-status`
-instead emits JSON containing the baseline and optional staged root, without
-snapshotting or changing repository operations.
+`status` and `diff` show staged edits and leave them staged (see below). Every
+other command that takes a snapshot of the working copy, such as `log`, saves
+them into operation history; `commit` then records the revision through the
+standard existing Jujutsu workflow. `project-overlay-status` emits JSON with
+the baseline and optional staged root, without snapshotting or changing
+repository operations.
+
+## Staged edits in status and diff
+
+In a writable projection, `status` (also `st`) and `diff` show the staged edits.
+They write no operation and no commit, and they do not change
+`projection.json`. As any read command, they can save a joined tree of several
+commits or a missing index. Read-only projections and on-disk workspaces do not change.
+
+- All other commands save the staged edits as before.
+- `@` and templates still describe the commit, not the staged edits. Thus `@`
+  can show `(empty)` while `status` lists changes.
+- The `status` hint means that the staged edits are not in `@` yet. The next
+  command that saves the workspace, such as `slicevcs commit`, records them.
+  If the staged edits undo the changes of `@`, the list is empty but the hint
+  stays: the next save removes those changes from `@`.
+- A `diff` form that names `@` uses the staged content for `@`: `diff`, `-r @`,
+  a range that ends at `@`, and `--from` or `--to` when a side is `@`. A form
+  that does not name `@`, such as `-r @-`, shows committed content.
+  `--ignore-working-copy` and `--at-op` also show committed content. `diff`
+  prints no hint.
+- While edits are staged, `diff -r` with several heads that include `@` is
+  refused. Use `-r @`, or use `--from` and `--to`.
+- With several operation heads, `status` and `diff` stop and change nothing.
+  Run `slicevcs log --ignore-working-copy` once. It joins the heads and keeps
+  the staged edits. Then run the command again.
+- In a stale workspace, `status` and `diff` fail, also with
+  `snapshot.auto-update-stale=true`, because the automatic update can move
+  staged edits into a second commit
+  ([after an interrupted rebase](storage-and-vcs-contract.md#after-an-interrupted-rebase)).
+- A `status` that runs at the same time as `project-write` shows the state
+  before or after that write.
 
 ## State and ordering
 
@@ -78,6 +111,8 @@ It stages concurrent independent edits, verifies reopened exact bytes and
 operation-head stability, tests invalid operations for no state change,
 requires explicit replacement, verifies historical reads after snapshot and
 commit, and ensures the control directory remains unmaterialized.
+It also checks that `status` and each `diff` form show the staged edits and
+write nothing, the refusals above, and `status` during `project-write`.
 Set `REQUIRE_FUSE=1` on the isolated Linux runner to additionally require
 the real read-only mount seeing staged root transitions while a previously
 open descriptor pins its old root, and reject writes through that mount.

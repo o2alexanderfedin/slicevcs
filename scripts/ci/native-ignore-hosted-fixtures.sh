@@ -99,6 +99,9 @@ mounted() {
     check refs '^REF_PUBLICATION_PASS:' bash "$TESTS/ref_publication.sh"
     check retention '^RETENTION_INVENTORY_PASS ' bash "$TESTS/retention_inventory.sh"
     check metadata '^METADATA_DIFF_PASS ' bash "$TESTS/metadata_diff.sh"
+    need_marker metadata '^DIFF_FORMAT_PASS '
+    need_marker metadata '^GIT_ORACLE_PASS$'
+    check diff-reads '^DIFF_READS_PASS wide=[0-9]+ deep=[0-9]+$' bash "$TESTS/diff_reads.sh"
     local packed
     for packed in 0 1; do
         check "import-$packed" '^GIT_FIXTURE_FUSE_PASS:' env PACKED_TREES="$packed" bash "$TESTS/git_import_fixture.sh"
@@ -108,6 +111,14 @@ mounted() {
         fi
         check "writable-$packed" '^WRITABLE_OVERLAY_READONLY_FUSE_PASS$' env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/writable_projection.sh"
         need_marker "writable-$packed" '^WRITABLE_OVERLAY_CLI_PASS$'
+        need_marker "writable-$packed" "^STAGED_STATUS_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_DIFF_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_REFUSAL_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_RENAME_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_MERGE_RENAME_PASS packed=$packed$"
+        check "renames-$packed" "^RENAMES_PASS packed=$packed$" env PACKED_TREES="$packed" bash "$TESTS/renames.sh"
+        need_marker "renames-$packed" "^MERGE_RENAMES_PASS packed=$packed$"
+        check "path-history-$packed" "^PATH_HISTORY_PASS packed=$packed$" env PACKED_TREES="$packed" bash "$TESTS/path_history.sh"
         check "native-ignore-$packed" "^NATIVE_IGNORE_WRITABLE_FUSE_PASS packed=$packed$" env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/native_ignore.sh"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=standalone$"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=pooled$"

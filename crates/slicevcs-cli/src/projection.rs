@@ -295,6 +295,8 @@ impl WorkingCopy for Projected {
     fn operation_id(&self) -> &OperationId { &self.operation }
     fn tree(&self) -> Result<&MergedTree, WorkingCopyStateError> { Ok(&self.tree) }
     fn sparse_patterns(&self) -> Result<&[RepoPathBuf], WorkingCopyStateError> { Ok(&self.patterns) }
+    // `status` and `diff` show the overlay of a writable projection and leave it staged.
+    fn keeps_staged_edits(&self) -> bool { self.writable }
     async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
         // Reload under the process lock. No stale writer may publish a root.
         let (wc, lock) = self.lock_mutation()?;
@@ -320,6 +322,7 @@ impl Locked {
 impl LockedWorkingCopy for Locked {
     fn old_operation_id(&self) -> &OperationId { &self.old_operation }
     fn old_tree(&self) -> &MergedTree { &self.old_tree }
+    fn staged_tree(&self) -> Option<&MergedTree> { self.wc.overlay.as_ref() }
     async fn snapshot(&mut self, _: &SnapshotOptions) -> Result<(MergedTree, SnapshotStats), SnapshotError> {
         self.wc.ensure_control_only()?;
         if let Some(overlay) = self.wc.overlay.take() {

@@ -19,12 +19,12 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 ### Status and diff (#4)
 
-- [ ] **DIFF-01**: A user sees a file renamed without content change as a rename in `status`, `diff` and `diff-revisions`
-- [ ] **DIFF-02**: A user sees added, removed, modified, type and executable-bit changes correctly for text, binary and symlink files, checked against an independent result
-- [ ] **DIFF-03**: A user can compare staged changes in a projected workspace without changing or consuming them
-- [ ] **DIFF-04**: A script gets the same versioned machine-readable diff output for the same two revisions every time
-- [ ] **DIFF-05**: A user can list the commits that changed a given path
-- [ ] **DIFF-06**: A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders
+- [x] **DIFF-01**: A user sees a file renamed without content change as a rename in `status`, `diff` and `diff-revisions`
+- [x] **DIFF-02**: A user sees added, removed, modified, type and executable-bit changes correctly for text, binary and symlink files, checked against an independent result
+- [x] **DIFF-03**: A user can compare staged changes in a projected workspace without changing or consuming them
+- [x] **DIFF-04**: A script gets the same versioned machine-readable diff output for the same two revisions every time
+- [x] **DIFF-05**: A user can list the commits that changed a given path
+- [x] **DIFF-06**: A maintainer can see measured proof that diff reads no file content when tree identity is equal, including very wide and very deep folders
 
 ### Merge (#11)
 
@@ -36,6 +36,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 - [ ] **MERG-06**: A user in a projected workspace can open a conflicted commit: text files show conflict markers and binary files show the user's own version
 - [ ] **MERG-07**: A user can resolve a conflict inside a projected workspace, or undo the merge and return to the exact earlier state
 - [ ] **MERG-08**: A user cannot publish or mirror a head that has an unresolved conflict in itself; the contract defines the rule for conflicted ancestors
+- [ ] **MERG-09**: A user who merges different metadata changes to the same file gets the documented result, and never wider access than both sides allow without being told
 
 ### Rewrite and recovery (#10)
 
@@ -57,9 +58,16 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 - [ ] **MIRR-04**: A user is told when a rewrite would drop a force-added file from the mirror, before the sync happens
 - [ ] **MIRR-05**: A maintainer can read measurements of full and incremental mirroring: time, objects, bytes, cache hits, disk, memory and network
 
-### File permissions (#95)
+### File metadata (#95, #97)
 
-- [ ] **PERM-01**: A user gets a warning, naming the files, when saving a file whose permissions are tighter than SliceVCS can restore (for example mode `600`, which comes back as `644`)
+- [ ] **PERM-01**: A user gets a message, naming the files, when a permission or other metadata value cannot be saved or restored (for example an owner, without root)
+- [ ] **META-01**: A user gets the full permission bits of a file back after commit, switch, revert and reopen, and a mode-only change is a change
+- [ ] **META-02**: A private file is never readable by other users at any moment during checkout
+- [ ] **META-03**: A user gets owner, group and times back where the system allows it
+- [ ] **META-04**: A user gets the chosen extended attributes and POSIX ACLs back byte for byte
+- [ ] **META-05**: A user sees metadata changes in `status`, `diff` and `diff-revisions`, and the same metadata in ordinary workspaces, projected mounts and staged edits
+- [ ] **META-06**: A user with an existing store can keep using it; older versions refuse the new format instead of dropping the data
+- [ ] **META-07**: A user is told what Git import, export and the mirror do with metadata that Git cannot store
 
 ### Ignore rules (#87)
 
@@ -79,9 +87,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 - **MERG-F1**: An edit follows a rename during merge, as in Git; today this is a reported conflict (#100)
 - **MERG-F2**: Folder renames, and rename conflicts when the renamed file was also edited (#100)
 - **MERG-F3**: Custom binary merge drivers (#11)
-- **META-F1**: Save and restore full file permissions, ownership and timestamps (#95); only the PERM-01 warning is in v0.4.0
 - **META-F2**: Hard links (#96)
-- **META-F3**: Extended attributes and POSIX ACLs (#97)
 - **META-F4**: Empty folders, and a report of skipped special files (#98)
 - **META-F5**: File names and symlink targets that are not valid UTF-8 (#99)
 - **RCVR-F1**: Move staged overlay edits to a rewritten base (#35)
@@ -91,7 +97,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 
 | Feature | Reason |
 |---------|--------|
-| Hard links, ACLs, xattrs, full permissions, ownership, empty folders, special files and non-UTF-8 names | Jujutsu cannot store them; documented in the contract and tracked in #95 to #99 |
+| Hard links, empty folders, special files and non-UTF-8 names | Jujutsu cannot store them; documented in the contract and tracked in #96, #98 and #99 |
 | Blocking local commits that contain a conflict | Jujutsu stores conflicts by design; publishing and mirroring are refused instead |
 | Server-side protected branches and verified users | Needs #5, #9, #14 and the rest of #15 |
 | Remote sync and object access control (#9, #8) | Depend on #5 and #14 |
@@ -110,12 +116,12 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | CONT-04 | Phase 1 | Complete |
 | CONT-05 | Phase 1 | Complete |
 | CONT-06 | Phase 1 | Complete |
-| DIFF-01 | Phase 2 | Pending |
-| DIFF-02 | Phase 2 | Pending |
-| DIFF-03 | Phase 2 | Pending |
-| DIFF-04 | Phase 2 | Pending |
-| DIFF-05 | Phase 2 | Pending |
-| DIFF-06 | Phase 2 | Pending |
+| DIFF-01 | Phase 2 | Complete |
+| DIFF-02 | Phase 2 | Complete |
+| DIFF-03 | Phase 2 | Complete |
+| DIFF-04 | Phase 2 | Complete |
+| DIFF-05 | Phase 2 | Complete |
+| DIFF-06 | Phase 2 | Complete |
 | MERG-01 | Phase 3 | Pending |
 | MERG-02 | Phase 3 | Pending |
 | MERG-03 | Phase 3 | Pending |
@@ -124,6 +130,7 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | MERG-06 | Phase 3 | Pending |
 | MERG-07 | Phase 3 | Pending |
 | MERG-08 | Phase 3 | Pending |
+| MERG-09 | Phase 3 | Pending |
 | RCVR-01 | Phase 4 | Pending |
 | RCVR-02 | Phase 4 | Pending |
 | RCVR-03 | Phase 4 | Pending |
@@ -138,19 +145,26 @@ GitHub issues hold the full acceptance criteria. Each requirement names its issu
 | MIRR-03 | Phase 5 | Pending |
 | MIRR-04 | Phase 5 | Pending |
 | MIRR-05 | Phase 5 | Pending |
-| PERM-01 | Phase 2 | Pending |
+| PERM-01 | Phase 2.1 | Pending |
+| META-01 | Phase 2.1 | Pending |
+| META-02 | Phase 2.1 | Pending |
+| META-03 | Phase 2.1 | Pending |
+| META-04 | Phase 2.1 | Pending |
+| META-05 | Phase 2.1 | Pending |
+| META-06 | Phase 2.1 | Pending |
+| META-07 | Phase 2.1 | Pending |
 | IGNR-01 | Phase 3 | Pending |
 | PACK-01 | Phase 6 | Complete |
 | PACK-02 | Phase 6 | Complete |
 | PACK-03 | Phase 6 | Complete |
 
 **Coverage:**
-- v1 requirements: 39 total
-- Mapped to phases: 39
+- v1 requirements: 47 total
+- Mapped to phases: 47
 - Unmapped: 0
 
 IGNR-01 is an entry gate of Phase 3. PR #90 delivers it in another session; this roadmap plans no work for it.
 
 ---
 *Requirements defined: 2027-01-01*
-*Last updated: 2027-01-01 after roadmap creation*
+*Last updated: 2027-01-01 after adding Phase 2.1 (file metadata)*
