@@ -117,6 +117,7 @@ mounted() {
         need_marker "writable-$packed" "^STAGED_RENAME_PASS packed=$packed$"
         check "renames-$packed" "^RENAMES_PASS packed=$packed$" env PACKED_TREES="$packed" bash "$TESTS/renames.sh"
         need_marker "renames-$packed" "^MERGE_RENAMES_PASS packed=$packed$"
+        check "path-history-$packed" "^PATH_HISTORY_PASS packed=$packed$" env PACKED_TREES="$packed" bash "$TESTS/path_history.sh"
         check "native-ignore-$packed" "^NATIVE_IGNORE_WRITABLE_FUSE_PASS packed=$packed$" env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/native_ignore.sh"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=standalone$"
         need_marker "native-ignore-$packed" "^NATIVE_IGNORE_CLI_PASS packed=$packed mode=pooled$"
