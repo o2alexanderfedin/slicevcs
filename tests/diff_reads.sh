@@ -16,7 +16,7 @@ cd "$out/repo"
 # `wide` files with equal bytes in one folder, and `deep` folders in each other.
 bottom="deep/$(printf 'd/%.0s' $(seq 2 "$deep"))leaf"
 changed=$(printf 'wide/f%05d' $((wide / 2)))
-mkdir wide "$(dirname "$bottom")"
+mkdir -p wide "$(dirname "$bottom")"
 python3 - "$wide" <<'PY'
 import sys
 from pathlib import Path
