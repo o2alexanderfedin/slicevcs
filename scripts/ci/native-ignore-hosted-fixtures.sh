@@ -128,7 +128,7 @@ mounted() {
         reject_marker "native-ignore-$packed" '^NATIVE_IGNORE_WRITABLE_FUSE_NOT_RUN '
     done
     # Root only for this fixture's private network namespace, as in #104.
-    check replay '^WHOLE_WORKSPACE_REPLAY_PASS' sudo --preserve-env=BIN,WORKROOT bash "$TESTS/whole_workspace_replay.sh"
+    check replay '^WHOLE_WORKSPACE_REPLAY_PASS' sudo --preserve-env=BIN,WORKROOT,LLVM_PROFILE_FILE bash "$TESTS/whole_workspace_replay.sh"
 }
 mirror() {
     : "${PACKED_TREES:?0 or 1}"
