@@ -8,7 +8,11 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+
+sys.dont_write_bytecode = True  # keep the release checkout clean
+import notices
 
 p = argparse.ArgumentParser()
 p.add_argument("--version", required=True)
@@ -35,6 +39,17 @@ if "RELEASE_PACKAGE_RUNTIME_PASS" not in gate_text:
 if tuple(map(int, a.version.split("-")[0].split("."))) >= (0, 3, 0):
     if "RELEASE_MIRROR_CLI_PASS" not in gate_text.splitlines():
         raise SystemExit("release-binary mirror CLI qualification missing")
+if tuple(map(int, a.version.split("-")[0].split("."))) >= (0, 3, 2):
+    lines = gate_text.splitlines()
+    if lines.count("NATIVE_IGNORE_HOSTED_MOUNTED_BOTH_MODES_PASS") != 1:
+        raise SystemExit("native mounted both-layout qualification missing")
+    for packed in (0, 1):
+        if lines.count(f"NATIVE_IGNORE_WRITABLE_FUSE_PASS packed={packed}") != 1:
+            raise SystemExit(f"native writable FUSE qualification missing for layout {packed}")
+    if lines.count("NATIVE_IGNORE_HOSTED_OPTIMIZED_MIRROR_PASS") != 2:
+        raise SystemExit("optimized mirror qualification missing for one or both layouts")
+    if any(line.startswith("NATIVE_IGNORE_WRITABLE_FUSE_NOT_RUN ") for line in lines):
+        raise SystemExit("native writable fixture was not run")
 if not pathlib.Path("Cargo.lock").is_file():
     raise SystemExit("locked dependencies required")
 def digest(path):
@@ -65,32 +80,12 @@ for pkg in sorted(meta["packages"], key=lambda v: (v["name"], v["version"], v["i
         if pkg["version"] != a.version or pkg["license"] != "MIT OR Apache-2.0":
             raise SystemExit("package version/license mismatch")
         continue
-    base = pathlib.Path(pkg["manifest_path"]).resolve().parent
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", pkg["name"]+"-"+pkg["version"])
-    package_dir = licenses / safe
-    package_dir.mkdir(exist_ok=False)
-    candidates = {f for f in base.iterdir() if f.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT"))}
-    if pkg.get("license_file"):
-        candidates.add(base / pkg["license_file"])
-    # Workspace-inherited licenses can be relative to the enclosing public
-    # upstream checkout; preserve the explicitly declared license file only.
-    copied = []
-    for f in sorted(candidates):
-        if not f.is_file() or f.is_symlink() or f.stat().st_size > 2 * 1024 * 1024:
-            continue
-        if f.resolve().parent != base and f != base / (pkg.get("license_file") or "."):
-            continue
-        target = package_dir / f.name
-        if target.exists():
-            if digest(target) != digest(f):
-                raise SystemExit(f"duplicate notice filename: {safe}/{f.name}")
-            continue
-        shutil.copyfile(f, target)
-        copied.append(f.name)
-    packages.append(dict(name=pkg["name"], version=pkg["version"],
-                         license=pkg.get("license"), source=pkg.get("source"),
-                         notices=copied))
-(licenses / "DEPENDENCIES.json").write_text(json.dumps(packages, indent=2, sort_keys=True)+"\n")
+    packages.append(pkg)
+try:
+    inventory = notices.collect(packages, licenses, "third-party-licenses", "../slicefs")
+except notices.NoticeError as error:
+    raise SystemExit(str(error))
+(licenses / "DEPENDENCIES.json").write_text(json.dumps(inventory, indent=2, sort_keys=True)+"\n")
 # Explicit upstream project licenses, because workspace-inherited declarations
 # may refer to the root rather than individual packages.
 for label, files in (("jujutsu", ["../jj/LICENSE"]),

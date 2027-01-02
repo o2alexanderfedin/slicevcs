@@ -1,0 +1,285 @@
+name: Release qualification
+# Builds and tests the exact head commit of a release or hotfix pull request
+# on disposable GitHub-hosted machines. It does not publish anything.
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-qualification-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+defaults:
+  run:
+    shell: bash
+    working-directory: slicevcs
+jobs:
+  build:
+    name: Locked release build
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: slicevcs
+          persist-credentials: false
+      - &packages
+        name: System packages
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends fuse3 libfuse3-dev pkg-config clang make openssh-server openssl gcc libc6-dev time file util-linux procps
+      - name: Fresh bootstrap and build
+        run: |
+          set -euo pipefail
+          test ! -e ../jj; test ! -e ../slicefs
+          bash tests/bootstrap.sh 2>&1 | tee "$RUNNER_TEMP/bootstrap-offline.log"
+          grep -qx BOOTSTRAP_OFFLINE_PASS "$RUNNER_TEMP/bootstrap-offline.log"
+          bash scripts/bootstrap.sh --release
+          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test -z "$(git -C ../jj status --porcelain)"
+          test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
+          test -z "$(git -C ../slicefs status --porcelain)"
+          mkdir ../out
+          {
+            printf 'source_commit=%s\n' "$(git rev-parse HEAD)"
+            printf 'source_tree=%s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'cargo_lock_blob=%s\n' "$(git hash-object Cargo.lock)"
+            printf 'jj_commit=%s\n' "$(git -C ../jj rev-parse HEAD)"
+            printf 'jj_tree=%s\n' "$(git -C ../jj rev-parse 'HEAD^{tree}')"
+            printf 'slicefs_commit=%s\n' "$(git -C ../slicefs rev-parse HEAD)"
+          } > ../out/provenance.txt
+          cat ../out/provenance.txt
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > ../out/metadata.json
+          cp target/release/slicevcs ../out/
+          (cd ../out && sha256sum slicevcs | tee slicevcs.sha256)
+          # Cargo's output folder is the only allowed change.
+          test -z "$(git status --porcelain -- . ':!target')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary
+          path: out/
+          if-no-files-found: error
+
+  unit:
+    name: Rust tests
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *packages
+      - name: All optimized Rust tests and repeated parallel/serial regression (#91)
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap.sh --prepare-only
+          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
+          mkdir ../unit-logs
+          cargo test --locked --release -p slicevcs -- --test-threads=8 2>&1 | tee ../unit-logs/unit.log
+          python3 -c 'import re,sys; s=open(sys.argv[1]).read(); rows=[tuple(map(int,x)) for x in re.findall(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;",s)]; assert len(rows)>=2 and all(not f and not i for _,f,i in rows); assert sum(n>=18 for n,_,_ in rows)>=2 and any(n>=42 for n,_,_ in rows),rows' ../unit-logs/unit.log
+          cargo test --locked --offline --release -p slicevcs --lib guarded_refs::durable::tests::cross_process_race_recovery_tombstone_and_crash_boundaries -- --nocapture --test-threads=1 2>&1 | tee ../unit-logs/durable.log
+          grep -q DURABLE_SIGNED_PROPOSAL_PASS ../unit-logs/durable.log
+          for attempt in $(seq 1 30); do
+            echo "FULL_PARALLEL_SUITE ${attempt}/30"
+            cargo test --locked --offline --release -p slicevcs --bin slicevcs -- --test-threads=8 2>&1 | tee "../unit-logs/parallel-$attempt.log"
+            grep -Eq 'test result: ok\. (4[2-9]|[5-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "../unit-logs/parallel-$attempt.log"
+          done
+          for attempt in $(seq 1 10); do
+            echo "FULL_SERIAL_SUITE ${attempt}/10"
+            cargo test --locked --offline --release -p slicevcs --bin slicevcs -- --test-threads=1 2>&1 | tee "../unit-logs/serial-$attempt.log"
+            grep -Eq 'test result: ok\. (4[2-9]|[5-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' "../unit-logs/serial-$attempt.log"
+          done
+          echo RELEASE_RUST_STRESS_PASS
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-release-logs
+          path: unit-logs/
+          if-no-files-found: error
+
+  mounted:
+    name: Mounted release gate
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *packages
+      - &binary
+        uses: actions/download-artifact@v4
+        with:
+          name: binary
+          path: bin/
+      - &prepare
+        name: Check the binary and remove Docker access
+        run: |
+          set -euo pipefail
+          grep -Fxq "source_commit=$(git rev-parse HEAD)" ../bin/provenance.txt
+          grep -Fxq "source_tree=$(git rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
+          grep -Fxq "cargo_lock_blob=$(git hash-object Cargo.lock)" ../bin/provenance.txt
+          grep -Fxq 'jj_commit=68d933c3a5c0ebaa6472ac73f23831ad6964f27b' ../bin/provenance.txt
+          grep -Fxq 'jj_tree=62c00ee1432232e4474be5016029d5e112c6e74e' ../bin/provenance.txt
+          grep -Fxq 'slicefs_commit=b09850e4621a3a94cf9fba5961dbd458a0e74359' ../bin/provenance.txt
+          (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs && ./slicevcs --version)
+          sudo systemctl stop docker.socket docker.service
+          sudo rm -f /var/run/docker.sock
+          test ! -S /var/run/docker.sock; test ! -S /run/docker.sock
+          test -c /dev/fuse; ls -l /dev/fuse
+          test ! -e /Users
+          mkdir ../work
+          {
+            echo "BIN=$(realpath ../bin/slicevcs)"
+            echo "TESTS=$PWD/tests"
+            echo "WORKROOT=$(realpath ../work)"
+          } >> "$GITHUB_ENV"
+      - run: bash scripts/release/verify-mounted.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: log-mounted
+          path: work/logs/
+          if-no-files-found: error
+
+  regression:
+    name: Mounted regression tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *packages
+      - *binary
+      - *prepare
+      - name: All prior mounted gates plus native ignore (both layouts)
+        run: |
+          set -euo pipefail
+          bash scripts/ci/native-ignore-hosted-fixtures.sh mounted 2>&1 | tee ../work/native-mounted.log
+          grep -qx NATIVE_IGNORE_HOSTED_MOUNTED_BOTH_MODES_PASS ../work/native-mounted.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-regression
+          path: work/native-mounted.log
+          if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-regression-details
+          path: |
+            work/logs/
+            work/foundation/logs/
+          if-no-files-found: error
+
+  mirror:
+    name: Mirror command line (packed trees ${{ matrix.packed }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        packed: ['0', '1']
+    env:
+      PACKED_TREES: ${{ matrix.packed }}
+    steps:
+      - *checkout
+      - *packages
+      - *binary
+      - *prepare
+      - name: All mirror and scoped transport fixtures on packaged binary
+        run: |
+          set -euo pipefail
+          mkdir ../logs
+          bash scripts/ci/native-ignore-hosted-fixtures.sh mirror 2>&1 | tee "../logs/mirror-$PACKED_TREES.log"
+          grep -qx NATIVE_IGNORE_HOSTED_OPTIMIZED_MIRROR_PASS "../logs/mirror-$PACKED_TREES.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-mirror-${{ matrix.packed }}
+          path: logs/
+          if-no-files-found: error
+
+  package:
+    name: Package and verify
+    needs: [build, unit, mounted, regression, mirror]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *binary
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: log-*
+          path: logs/
+          merge-multiple: true
+      - name: Package
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          grep -Fxq "source_commit=$(git rev-parse HEAD)" ../bin/provenance.txt
+          grep -Fxq "source_tree=$(git rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
+          grep -Fxq "cargo_lock_blob=$(git hash-object Cargo.lock)" ../bin/provenance.txt
+          (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs)
+          bash scripts/bootstrap.sh --prepare-only
+          grep -Fxq "jj_commit=$(git -C ../jj rev-parse HEAD)" ../bin/provenance.txt
+          grep -Fxq "jj_tree=$(git -C ../jj rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
+          grep -Fxq "slicefs_commit=$(git -C ../slicefs rev-parse HEAD)" ../bin/provenance.txt
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu > ../metadata.json
+          # This job runs only when all test jobs passed.
+          {
+            cat ../logs/{history,format,projection}.log
+            echo RELEASE_PACKAGE_RUNTIME_PASS
+            cat ../logs/native-mounted.log
+            for packed in 0 1; do
+              grep -qx NATIVE_IGNORE_HOSTED_OPTIMIZED_MIRROR_PASS "../logs/mirror-$packed.log"
+              cat "../logs/mirror-$packed.log"
+            done
+            grep -qx NATIVE_IGNORE_HOSTED_MOUNTED_BOTH_MODES_PASS ../logs/native-mounted.log
+            echo RELEASE_MIRROR_CLI_PASS
+          } > ../release-gate.log
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/slicevcs-cli/Cargo.toml", "rb"))["package"]["version"])')
+          python3 scripts/release/package.py --version "$version" --commit "$HEAD_SHA" \
+            --binary ../bin/slicevcs --metadata ../metadata.json --output ../package \
+            --test-log ../logs/projection.log --release-gate-log ../release-gate.log
+          test -z "$(git status --porcelain)"
+      - name: Verify the archive
+        run: |
+          cd ../package && sha256sum -c SHA256SUMS
+          mkdir ../unpacked && tar -xzf ./*.tar.gz -C ../unpacked
+          cd ../unpacked/*/
+          cmp slicevcs ../../bin/slicevcs && ./slicevcs --version
+          python3 - <<'PY'
+          import json, pathlib
+          root = pathlib.Path("third-party")
+          packages = json.loads((root / "DEPENDENCIES.json").read_text())
+          for p in packages:
+              if p.get("covered_by"):
+                  files = list((root / p["covered_by"]).iterdir())
+              else:
+                  files = [root / f"{p['name']}-{p['version']}".replace("+", "_") / n for n in p["notices"]]
+              assert files and all(f.read_bytes().strip() for f in files), p
+          print("LICENSES_PASS", len(packages), "packages")
+          PY
+          cat BUILD-INFO.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-package
+          path: |
+            package/*.tar.gz
+            package/SHA256SUMS
+            package/BUILD-INFO.json
+            release-gate.log
+          if-no-files-found: error
