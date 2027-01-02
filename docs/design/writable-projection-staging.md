@@ -44,8 +44,9 @@ repository operations.
 ## Staged edits in status and diff
 
 In a writable projection, `status` (also `st`) and `diff` show the staged edits.
-They write no operation, commit, tree or index, and they do not change
-`projection.json`. Read-only projections and on-disk workspaces do not change.
+They write no operation and no commit, and they do not change
+`projection.json`. As any read command, they can save a joined tree of several
+commits or a missing index. Read-only projections and on-disk workspaces do not change.
 
 - All other commands save the staged edits as before.
 - `@` and templates still describe the commit, not the staged edits. Thus `@`

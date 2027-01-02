@@ -182,7 +182,7 @@ index 7bb6fc4..15f2638 100644
          "
      )?;
 diff --git a/cli/src/commands/diff.rs b/cli/src/commands/diff.rs
-index c69ea9c..5e140ab 100644
+index c69ea9c..ff96576 100644
 --- a/cli/src/commands/diff.rs
 +++ b/cli/src/commands/diff.rs
 @@ -17,6 +17,7 @@ use clap_complete::ArgValueCompleter;
@@ -193,7 +193,7 @@ index c69ea9c..5e140ab 100644
  use jj_lib::copies::CopyRecords;
  use jj_lib::merge::Diff;
  use jj_lib::repo::Repo as _;
-@@ -25,8 +26,10 @@ use tracing::instrument;
+@@ -25,12 +26,15 @@ use tracing::instrument;
  
  use crate::cli_util::CommandHelper;
  use crate::cli_util::RevisionArg;
@@ -204,7 +204,12 @@ index c69ea9c..5e140ab 100644
  use crate::complete;
  use crate::diff_util::DiffFormatArgs;
  use crate::diff_util::check_diff_revset_has_no_gaps;
-@@ -116,13 +119,25 @@ pub(crate) async fn cmd_diff(
+ use crate::diff_util::get_copy_records;
++use crate::diff_util::get_tree_copy_records;
+ use crate::diff_util::show_templated;
+ use crate::ui::Ui;
+ 
+@@ -116,14 +120,27 @@ pub(crate) async fn cmd_diff(
      command: &CommandHelper,
      args: &DiffArgs,
  ) -> Result<(), CommandError> {
@@ -226,33 +231,33 @@ index c69ea9c..5e140ab 100644
 +
      let from_tree;
      let to_tree;
-+    // The staged tree has no commit ID, so its copy records come from the trees.
-+    let mut shows_staged = false;
-     let mut copy_records = CopyRecords::default();
+-    let mut copy_records = CopyRecords::default();
++    // The trees and the commit pairs to get copy records for. They must match the
++    // displayed trees. Other records can hide a removed file.
++    let mut copy_trees = vec![];
++    let mut copy_commits = vec![];
      if args.from.is_some() || args.to.is_some() {
          let resolve_revision = async |r: &Option<RevisionArg>| {
-@@ -132,11 +147,16 @@ pub(crate) async fn cmd_diff(
+             workspace_command
+@@ -132,11 +149,12 @@ pub(crate) async fn cmd_diff(
          };
          let from = resolve_revision(&args.from).await?;
          let to = resolve_revision(&args.to).await?;
 -        from_tree = from.tree();
 -        to_tree = to.tree();
-+        let staged_from = staged_tree.as_ref().filter(|_| is_wc_commit(&from));
-+        let staged_to = staged_tree.as_ref().filter(|_| is_wc_commit(&to));
-+        shows_staged = staged_from.is_some() || staged_to.is_some();
-+        from_tree = staged_from.cloned().unwrap_or_else(|| from.tree());
-+        to_tree = staged_to.cloned().unwrap_or_else(|| to.tree());
- 
+-
 -        let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
 -        copy_records.add_records(records);
-+        if !shows_staged {
-+            let records = get_copy_records(repo.store(), from.id(), to.id(), &matcher).await?;
-+            copy_records.add_records(records);
-+        }
++        let staged_from = staged_tree.as_ref().filter(|_| is_wc_commit(&from));
++        let staged_to = staged_tree.as_ref().filter(|_| is_wc_commit(&to));
++        from_tree = staged_from.cloned().unwrap_or_else(|| from.tree());
++        to_tree = staged_to.cloned().unwrap_or_else(|| to.tree());
++        copy_trees.push(from_tree.clone());
++        copy_commits.push((from.id().clone(), to.id().clone()));
      } else {
          let revision_args = args
              .revisions
-@@ -165,16 +185,47 @@ pub(crate) async fn cmd_diff(
+@@ -165,16 +183,42 @@ pub(crate) async fn cmd_diff(
              .flatten()
              .unique()
              .collect_vec();
@@ -272,36 +277,31 @@ index c69ea9c..5e140ab 100644
 -            for to in &heads {
 -                let records = get_copy_records(repo.store(), p.id(), to.id(), &matcher).await?;
 -                copy_records.add_records(records);
-+        if let Some(tree) = staged_head {
-+            shows_staged = true;
-+            to_tree = tree.clone();
-+        } else {
-+            to_tree = merge_commit_trees(repo.as_ref(), &heads).await?;
-+            // Use records only if their commit pairs match the displayed trees.
-+            // Other records can hide a removed file.
-+            if let [head] = heads.as_slice()
-+                && (parents.len() == 1
-+                    || (parents.len() == head.parent_ids().len()
-+                        && parents.iter().all(|p| head.parent_ids().contains(p.id()))))
-+            {
-+                for p in &parents {
-+                    let records =
-+                        get_copy_records(repo.store(), p.id(), head.id(), &matcher).await?;
-+                    copy_records.add_records(records);
-+                }
++        to_tree = match staged_head {
++            Some(tree) => tree.clone(),
++            None => merge_commit_trees(repo.as_ref(), &heads).await?,
++        };
++        if let [head] = heads.as_slice()
++            && (parents.len() == 1
++                || (parents.len() == head.parent_ids().len()
++                    && parents.iter().all(|p| head.parent_ids().contains(p.id()))))
++        {
++            for p in &parents {
++                copy_trees.push(p.tree());
++                copy_commits.push((p.id().clone(), head.id().clone()));
              }
          }
      }
-+    if shows_staged {
-+        let records = workspace_command
-+            .working_copy()
-+            .tree_copy_records(&from_tree, &to_tree)
-+            .await?;
-+        copy_records.add_records(
-+            records
-+                .into_iter()
-+                .filter(|record| matcher.matches(&record.target)),
-+        );
++    let mut copy_records = CopyRecords::default();
++    if let Some(records) =
++        get_tree_copy_records(repo.store(), &copy_trees, &to_tree, &matcher).await?
++    {
++        copy_records.add_records(records);
++    } else {
++        for (from, to) in &copy_commits {
++            let records = get_copy_records(repo.store(), from, to, &matcher).await?;
++            copy_records.add_records(records);
++        }
 +    }
  
      // -T disables both short/long rendering formats, but it might be okay to
@@ -328,10 +328,18 @@ index 9d0e452..deea342 100644
      Ok(())
  }
 diff --git a/cli/src/commands/status.rs b/cli/src/commands/status.rs
-index 4584450..5226036 100644
+index 4584450..b141448 100644
 --- a/cli/src/commands/status.rs
 +++ b/cli/src/commands/status.rs
-@@ -70,7 +70,8 @@ pub(crate) async fn cmd_status(
+@@ -38,6 +38,7 @@ use crate::cli_util::print_unmatched_explicit_paths;
+ use crate::command_error::CommandError;
+ use crate::diff_util::DiffFormat;
+ use crate::diff_util::get_copy_records;
++use crate::diff_util::get_tree_copy_records;
+ use crate::formatter::FormatterExt as _;
+ use crate::ui::Ui;
+ 
+@@ -70,7 +71,8 @@ pub(crate) async fn cmd_status(
      command: &CommandHelper,
      args: &StatusArgs,
  ) -> Result<(), CommandError> {
@@ -341,7 +349,7 @@ index 4584450..5226036 100644
      print_snapshot_stats(
          ui,
          &snapshot_stats,
-@@ -85,7 +86,14 @@ pub(crate) async fn cmd_status(
+@@ -85,7 +87,14 @@ pub(crate) async fn cmd_status(
      let formatter = formatter.as_mut();
  
      if let Some(wc_commit) = &maybe_wc_commit {
@@ -357,7 +365,7 @@ index 4584450..5226036 100644
          print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&status.tree])
              .await?;
  
-@@ -94,11 +102,27 @@ pub(crate) async fn cmd_status(
+@@ -94,11 +103,23 @@ pub(crate) async fn cmd_status(
          } else {
              if status.has_any_tracked_changes() {
                  let mut copy_records = CopyRecords::default();
@@ -365,17 +373,12 @@ index 4584450..5226036 100644
 -                    let records =
 -                        get_copy_records(repo.store(), parent.id(), status.commit.id(), &matcher)
 -                            .await?;
--                    copy_records.add_records(records);
-+                if staged_tree.is_some() {
-+                    let records = workspace_command
-+                        .working_copy()
-+                        .tree_copy_records(&status.parent_tree, &status.tree)
-+                        .await?;
-+                    copy_records.add_records(
-+                        records
-+                            .into_iter()
-+                            .filter(|record| matcher.matches(&record.target)),
-+                    );
++                let parent_trees = status.parents.iter().map(|p| p.tree()).collect_vec();
++                if let Some(records) =
++                    get_tree_copy_records(repo.store(), &parent_trees, &status.tree, &matcher)
++                        .await?
++                {
+                     copy_records.add_records(records);
 +                } else {
 +                    for parent in &status.parents {
 +                        let records = get_copy_records(
@@ -390,7 +393,7 @@ index 4584450..5226036 100644
                  }
                  let diff_renderer = workspace_command.diff_renderer(vec![DiffFormat::Summary]);
                  let width = ui.term_width();
-@@ -143,6 +167,14 @@ pub(crate) async fn cmd_status(
+@@ -143,6 +164,14 @@ pub(crate) async fn cmd_status(
              }
          }
  
@@ -405,6 +408,78 @@ index 4584450..5226036 100644
          let template = workspace_command.commit_summary_template();
          write!(formatter, "Working copy  (@) : ")?;
          template.format(&status.commit, formatter)?;
+diff --git a/cli/src/diff_util.rs b/cli/src/diff_util.rs
+index 3d5d1ac..b302587 100644
+--- a/cli/src/diff_util.rs
++++ b/cli/src/diff_util.rs
+@@ -722,6 +722,24 @@ pub async fn get_copy_records(
+         .await
+ }
+ 
++/// Copy records for a display of `to` against the joined `from` trees. `None`
++/// if the backend finds copies only between commits.
++pub async fn get_tree_copy_records(
++    store: &Store,
++    from: &[MergedTree],
++    to: &MergedTree,
++    matcher: &dyn Matcher,
++) -> BackendResult<Option<Vec<CopyRecord>>> {
++    let from = from.iter().map(|tree| tree.tree_ids().clone()).collect_vec();
++    let records = store.tree_copy_records(&from, to.tree_ids()).await?;
++    Ok(records.map(|records| {
++        records
++            .into_iter()
++            .filter(|record| matcher.matches(&record.target))
++            .collect()
++    }))
++}
++
+ /// Renders diffs between `contents` in the specified `formats`.
+ ///
+ /// The `formatter` should usually be labeled by the caller as "diff".
+diff --git a/core/src/backend.rs b/core/src/backend.rs
+index 07be270..6df8494 100644
+--- a/core/src/backend.rs
++++ b/core/src/backend.rs
+@@ -932,6 +932,17 @@ pub trait Backend: Any + Send + Sync + Debug {
+         head: &CommitId,
+     ) -> BackendResult<BoxStream<'_, BackendResult<CopyRecord>>>;
+ 
++    /// Copy records for a display of `to` against the joined `from` trees. A
++    /// staged tree has no commit ID, so the commit IDs in the records have no
++    /// meaning. `None` if the backend finds copies only between commits.
++    async fn tree_copy_records(
++        &self,
++        _from: &[Merge<TreeId>],
++        _to: &Merge<TreeId>,
++    ) -> BackendResult<Option<Vec<CopyRecord>>> {
++        Ok(None)
++    }
++
+     /// Perform garbage collection.
+     ///
+     /// All commits reachable from `heads` won't be removed. In addition to that,
+diff --git a/core/src/store.rs b/core/src/store.rs
+index 0ebd113..6d6074a 100644
+--- a/core/src/store.rs
++++ b/core/src/store.rs
+@@ -115,6 +115,16 @@ impl Store {
+         self.backend.get_copy_records(paths, root, head)
+     }
+ 
++    /// Returns the copy records between trees. See
++    /// [`Backend::tree_copy_records()`].
++    pub async fn tree_copy_records(
++        &self,
++        from: &[Merge<TreeId>],
++        to: &Merge<TreeId>,
++    ) -> BackendResult<Option<Vec<CopyRecord>>> {
++        self.backend.tree_copy_records(from, to).await
++    }
++
+     /// The length of commit IDs in bytes.
+     pub fn commit_id_length(&self) -> usize {
+         self.backend.commit_id_length()
 diff --git a/local-working-copy/src/local_working_copy.rs b/local-working-copy/src/local_working_copy.rs
 index d7bb565..65bfd45 100644
 --- a/local-working-copy/src/local_working_copy.rs
@@ -720,19 +795,10 @@ index d7bb565..65bfd45 100644
          Ok((tree_state.current_tree().clone(), stats))
      }
 diff --git a/working-copy/src/working_copy.rs b/working-copy/src/working_copy.rs
-index 7908d57..1d29adb 100644
+index 7908d57..0995a99 100644
 --- a/working-copy/src/working_copy.rs
 +++ b/working-copy/src/working_copy.rs
-@@ -25,6 +25,8 @@ use std::sync::Arc;
- use async_trait::async_trait;
- use jj_config::settings::UserSettings;
- use jj_core::backend::BackendError;
-+use jj_core::backend::BackendResult;
-+use jj_core::backend::CopyRecord;
- use jj_core::commit::Commit;
- use jj_core::matchers::Matcher;
- use jj_core::merged_tree::MergedTree;
-@@ -65,6 +67,22 @@ pub trait WorkingCopy: Any + Send {
+@@ -65,6 +65,12 @@ pub trait WorkingCopy: Any + Send {
      /// Locks the working copy and returns an instance with methods for updating
      /// the working copy files and state.
      async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError>;
@@ -742,20 +808,10 @@ index 7908d57..1d29adb 100644
 +    fn keeps_staged_edits(&self) -> bool {
 +        false
 +    }
-+
-+    /// Copy records between two trees. Used where a staged tree is shown,
-+    /// because that tree has no commit ID.
-+    async fn tree_copy_records(
-+        &self,
-+        _from: &MergedTree,
-+        _to: &MergedTree,
-+    ) -> BackendResult<Vec<CopyRecord>> {
-+        Ok(vec![])
-+    }
  }
  
  impl dyn WorkingCopy {
-@@ -106,6 +124,12 @@ pub trait LockedWorkingCopy: Any + Send {
+@@ -106,6 +112,12 @@ pub trait LockedWorkingCopy: Any + Send {
      /// The tree at the time the lock was taken
      fn old_tree(&self) -> &MergedTree;
  
@@ -768,7 +824,7 @@ index 7908d57..1d29adb 100644
      /// Snapshot the working copy. Returns the tree and stats.
      async fn snapshot(
          &mut self,
-@@ -224,6 +248,8 @@ pub type SnapshotProgress<'a> = dyn Fn(&RepoPath) + 'a + Sync;
+@@ -224,6 +236,8 @@ pub type SnapshotProgress<'a> = dyn Fn(&RepoPath) + 'a + Sync;
  /// Stats about a snapshot operation on a working copy.
  #[derive(Clone, Debug, Default)]
  pub struct SnapshotStats {

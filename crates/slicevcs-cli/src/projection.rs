@@ -5,7 +5,7 @@ use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}, sync::{Arc, Mutex}
 use async_trait::async_trait;
 use jj_core::object_id::ObjectId;
 use jj_lib::{
-    backend::{BackendResult, CopyId, CopyRecord, TreeId, TreeValue, FileId},
+    backend::{CopyId, TreeId, TreeValue, FileId},
     commit::Commit,
     merged_tree::MergedTree,
     merged_tree_builder::MergedTreeBuilder,
@@ -297,16 +297,6 @@ impl WorkingCopy for Projected {
     fn sparse_patterns(&self) -> Result<&[RepoPathBuf], WorkingCopyStateError> { Ok(&self.patterns) }
     // `status` and `diff` show the overlay of a writable projection and leave it staged.
     fn keeps_staged_edits(&self) -> bool { self.writable }
-    // A staged tree has no commit ID, so the two root trees are compared. The
-    // display does not read the commit IDs of the records.
-    async fn tree_copy_records(&self, from: &MergedTree, to: &MergedTree) -> BackendResult<Vec<CopyRecord>> {
-        let store = self.tree.store();
-        let (Some(before), Some(after)) = (from.tree_ids().as_resolved(), to.tree_ids().as_resolved())
-            else { return Ok(Vec::new()); };
-        let Some(backend) = store.backend_impl::<SliceBackend>() else { return Ok(Vec::new()); };
-        let root = store.root_commit_id();
-        backend.tree_rename_records(before, after, root, root).await
-    }
     async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError> {
         // Reload under the process lock. No stale writer may publish a root.
         let (wc, lock) = self.lock_mutation()?;
