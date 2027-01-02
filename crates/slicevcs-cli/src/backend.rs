@@ -1,6 +1,6 @@
 //! Jujutsu backend adapter. File content is native SliceFS; metadata uses the
 //! pinned interim SimpleBackend until the production metadata milestone.
-use std::{collections::HashMap, fmt, io, path::{Path, PathBuf}, pin::Pin, sync::{Arc, OnceLock}, time::SystemTime};
+use std::{collections::HashMap, fmt, io, path::{Path, PathBuf}, pin::Pin, sync::{Arc, OnceLock, atomic::{AtomicU64, Ordering}}, time::SystemTime};
 use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::{self, BoxStream, StreamExt, TryStreamExt}};
 use jj_core::object_id::ObjectId;
@@ -22,6 +22,11 @@ thread_local!{
 }
 #[cfg(test)]
 pub(crate) fn take_file_read_trace()->Vec<String>{FILE_READ_TRACE.with(|trace|std::mem::take(&mut *trace.borrow_mut()))}
+// The number of times that this process opened file content through the
+// backend. The diff commands report it.
+static CONTENT_READS: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn content_reads() -> u64 { CONTENT_READS.load(Ordering::Relaxed) }
+
 fn other(e: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> BackendError {
     BackendError::Other(e.into())
 }
@@ -314,6 +319,7 @@ impl Backend for SliceBackend {
         let bytes: [u8; 33] = id.as_bytes().try_into().map_err(|_| BackendError::InvalidHashLength {
             object_type: "file".into(), expected: 33, actual: id.as_bytes().len(), hash: id.hex()
         })?;
+        CONTENT_READS.fetch_add(1, Ordering::Relaxed);
         let reader = self.content.reader(bytes)
             .map_err(|e| BackendError::ReadFile { path: path.to_owned(), id: id.clone(), source: e.into() })?;
         Ok(Box::pin(AllowStdIo::new(StreamReader { reader, offset: 0, _pool_guard:self.pool_guard.clone(), _reader_scratch:self._reader_scratch.clone(),_mirror_pin:self._mirror_pin.clone() })))

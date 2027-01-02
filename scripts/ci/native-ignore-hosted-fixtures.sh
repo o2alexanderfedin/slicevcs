@@ -101,6 +101,7 @@ mounted() {
     check metadata '^METADATA_DIFF_PASS ' bash "$TESTS/metadata_diff.sh"
     need_marker metadata '^DIFF_FORMAT_PASS '
     need_marker metadata '^GIT_ORACLE_PASS$'
+    check diff-reads '^DIFF_READS_PASS wide=[0-9]+ deep=[0-9]+$' bash "$TESTS/diff_reads.sh"
     local packed
     for packed in 0 1; do
         check "import-$packed" '^GIT_FIXTURE_FUSE_PASS:' env PACKED_TREES="$packed" bash "$TESTS/git_import_fixture.sh"

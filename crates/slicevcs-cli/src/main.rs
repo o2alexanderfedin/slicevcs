@@ -639,7 +639,14 @@ async fn guard_native_maintenance(
             ));
         }
     }
-    dispatch.call(ui, helper).await
+    let result = dispatch.call(ui, helper).await;
+    // A test aid: how many times the command opened file content.
+    if std::env::var_os("SLICEVCS_REPORT_CONTENT_READS").is_some_and(|value| value == "1") {
+        use std::io::Write as _;
+        // A failed write does not change the result of the command.
+        let _ = writeln!(ui.stderr(), "slicevcs: content_reads={}", backend::content_reads());
+    }
+    result
 }
 
 fn main() -> std::process::ExitCode {

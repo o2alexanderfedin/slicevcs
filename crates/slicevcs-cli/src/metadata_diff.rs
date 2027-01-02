@@ -107,7 +107,7 @@ pub(crate) async fn diff(backend:&SliceBackend,a:&TreeId,b:&TreeId,max_changes:u
     counts.changes=rows.len() as u64;
     emit(out,&json!({"record":"header","format":"slicevcs-metadata-diff-v2","trusted_local_only":true}))?;
     for row in &rows{emit(out,&row.json())?;}
-    emit(out,&json!({"record":"complete","counts":counts,"file_payload_reads":0}))
+    emit(out,&json!({"record":"complete","counts":counts,"file_payload_reads":crate::backend::content_reads()}))
 }
 
 #[cfg(test)]
