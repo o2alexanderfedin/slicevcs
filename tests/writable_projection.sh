@@ -306,4 +306,24 @@ grep -qxF 'The working copy has no changes.' "$root/status.txt"
 if grep -E '^[A-Z] ' "$root/status.txt"; then exit 1; fi
 grep -qxF "$staged_hint" "$root/status.txt"
 echo "STAGED_STATUS_PASS packed=${PACKED_TREES:-0}"
+# A rename in staged edits, with another staged edit, is one rename.
+"$BIN" commit -m undone-edits
+renamed_base=$("$BIN" log -r '@-' --no-graph -T commit_id)
+"$BIN" project-read docs/keep > "$root/input-keep"
+"$BIN" project-remove docs/keep
+"$BIN" project-write docs/kept "$root/input-keep"
+"$BIN" project-write base.txt "$root/input-exec" --replace
+printf '%s\n' 'M base.txt' 'R docs/{keep => kept}' > "$root/renamed.expected"
+printf '%s\n' 'M base.txt' 'R docs/{kept => keep}' > "$root/renamed-back.expected"
+"$BIN" log --ignore-working-copy -r @ --no-graph -T commit_id > /dev/null
+saved_state > "$root/saved.before"
+shows "$root/renamed.expected" status
+grep -qxF "$staged_hint" "$root/out.txt"
+shows "$root/renamed.expected" diff --summary
+shows "$root/renamed-back.expected" diff --summary --to "$renamed_base"
+"$BIN" commit -m staged-rename
+"$BIN" show --summary @- > "$root/out.txt"
+cat "$root/out.txt"
+sed -n '/^[A-Z] /p' "$root/out.txt" | diff "$root/renamed.expected" -
+echo "STAGED_RENAME_PASS packed=${PACKED_TREES:-0}"
 echo "WRITABLE_OVERLAY_CLI_PASS"

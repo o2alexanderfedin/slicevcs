@@ -241,7 +241,7 @@ impl SliceBackend {
         Ok(common)
     }
     // The records between two trees, with the given commit IDs.
-    async fn tree_rename_records(&self, before: &TreeId, after: &TreeId, root: &CommitId, head: &CommitId)
+    pub(crate) async fn tree_rename_records(&self, before: &TreeId, after: &TreeId, root: &CommitId, head: &CommitId)
         -> BackendResult<Vec<CopyRecord>> {
         match self.tree_changes(before, after).await? {
             Some(changes) => self.records(&changes, root, head),

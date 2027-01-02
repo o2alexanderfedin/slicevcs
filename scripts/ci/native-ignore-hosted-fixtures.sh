@@ -111,6 +111,7 @@ mounted() {
         need_marker "writable-$packed" "^STAGED_STATUS_PASS packed=$packed$"
         need_marker "writable-$packed" "^STAGED_DIFF_PASS packed=$packed$"
         need_marker "writable-$packed" "^STAGED_REFUSAL_PASS packed=$packed$"
+        need_marker "writable-$packed" "^STAGED_RENAME_PASS packed=$packed$"
         check "renames-$packed" "^RENAMES_PASS packed=$packed$" env PACKED_TREES="$packed" bash "$TESTS/renames.sh"
         need_marker "renames-$packed" "^MERGE_RENAMES_PASS packed=$packed$"
         check "native-ignore-$packed" "^NATIVE_IGNORE_WRITABLE_FUSE_PASS packed=$packed$" env PACKED_TREES="$packed" REQUIRE_FUSE=1 bash "$TESTS/native_ignore.sh"
