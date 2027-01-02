@@ -159,6 +159,10 @@ None.
 - `diff --from PARENT --to MERGE` can show an add and a removal where Git shows a rename. No test runs this form. Plan 02-03 documents the limit.
 - A staged move of a symlink was not tested. Staged edits change regular files only.
 - `release-qualification.yml` does not run on this pull request.
+- A file that becomes a folder with the same bytes inside, and the reverse, is tested in `collect` and `pair` only. No command showed it. The pinned Jujutsu source says that a path below a file is absent, so the display shows a rename. This was read in the source, not run.
+- `tests/renames.sh` uses standalone stores only. Pooled stores (formats 5 and 6) have only the assertion on the empty content ID.
+- This plan has no comparison with a real Git repository. The order is checked against the results in 02-RESEARCH.md. Plan 02-03 adds the Git run.
+- No test has a merge with three or more parents, or passes paths to `get_copy_records`. The command line does not pass paths.
 
 ## User Setup Required
 
