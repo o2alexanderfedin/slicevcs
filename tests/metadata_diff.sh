@@ -54,7 +54,10 @@ state > ../before
 cat ../diff.time
 "$BIN" diff-revisions "$a" "$b" > ../repeat.jsonl
 cmp ../diff.jsonl ../repeat.jsonl
-if "$BIN" diff-revisions "$a" "$b" --max-changes 1 > ../limited.jsonl; then exit 1; fi
+(cd wide && "$BIN" diff-revisions "$a" "$b") > ../elsewhere.jsonl
+cmp ../diff.jsonl ../elsewhere.jsonl
+# One below the 12 records.
+if "$BIN" diff-revisions "$a" "$b" --max-changes 11 > ../limited.jsonl; then exit 1; fi
 if "$BIN" diff-revisions "${a:0:12}" "$b" > ../invalid.jsonl; then exit 1; fi
 state > ../after
 cmp ../before ../after
@@ -66,16 +69,23 @@ eq=read("identical")
 assert len(eq)==2 and eq[0]["record"]=="header" and eq[-1]["record"]=="complete",eq
 assert eq[-1]["counts"]["tree_reads"]==0 and eq[-1]["counts"]["equal_subtrees_skipped"]==1 and eq[-1]["counts"]["changes"]==0,eq
 d=read("diff");assert d[-1]["record"]=="complete",d
+assert d[0]=={"record":"header","format":"slicevcs-metadata-diff-v2","trusted_local_only":True},d[0]
+paths=[x["path"] for x in d if x["record"]=="change"]
+assert paths==sorted(paths,key=str.encode),paths
 rows={x["path"]:x for x in d if x["record"]=="change"}
-expected={"added-dir":"added","added-dir/file":"added","binary":"modified","link":"modified","mode-only":"modified","removed-dir":"removed","removed-dir/file":"removed","rename-a":"removed","rename-b":"added","text":"modified","type":"type_changed","type/inside":"removed","wide/f00512":"modified"}
+assert len(rows)==len(paths)==d[-1]["counts"]["changes"]==12,d
+expected={"added-dir":"added","added-dir/file":"added","binary":"modified","link":"modified","mode-only":"modified","removed-dir":"removed","removed-dir/file":"removed","rename-b":"renamed","text":"modified","type":"type_changed","type/inside":"removed","wide/f00512":"modified"}
 assert {p:x["change"] for p,x in rows.items()}==expected,rows
+assert {p:x["old_path"] for p,x in rows.items() if "old_path" in x}=={"rename-b":"rename-a"},rows
+assert rows["rename-b"]["content_changed"] is False and rows["rename-b"]["executable_changed"] is False
 assert rows["mode-only"]["content_changed"] is False and rows["mode-only"]["executable_changed"] is True
 assert rows["binary"]["content_changed"] is True and rows["binary"]["executable_changed"] is False
 assert rows["link"]["before"]["kind"]=="symlink" and rows["link"]["content_changed"] is True
 assert rows["type"]["before"]["kind"]=="directory" and rows["type"]["after"]["kind"]=="file"
 s=d[-1];assert s["file_payload_reads"]==0 and s["counts"]["equal_subtrees_skipped"]>=1 and s["counts"]["tree_reads"]<=7,s
 assert s["counts"]["entries_compared"]<1100,s
-assert not any(x.get("record")=="complete" for x in read("limited"))
+assert Path("../limited.jsonl").read_bytes()==b""
 print(json.dumps(s,sort_keys=True))
 PY
+echo 'DIFF_FORMAT_PASS one record for a rename; path order; equal bytes from another folder; nothing printed past the limit'
 echo 'METADATA_DIFF_PASS exact JSONL metadata paths and flags; unchanged wide subtree pruned; no worktree mutation'
