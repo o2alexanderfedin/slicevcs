@@ -40,6 +40,10 @@ staged edits ([staging design](writable-projection-staging.md)).
 - **Today**: the code has a guard that refuses to select another commit while a
   projection has staged edits (read in the code, not tested). It did not stop
   `workspace update-stale`: see step 2 below.
+- **Today**: in a writable projection, `status` and `diff` show staged edits and
+  leave them staged. They write no operation. Every other command that takes a
+  snapshot saves the edits (`tests/writable_projection.sh`,
+  [staged edits](writable-projection-staging.md#staged-edits-in-status-and-diff)).
 
 ### After an interrupted rebase
 
@@ -55,7 +59,10 @@ on store format 1:
    it, and `restore --from <that commit> <path>` brings it back. `@` was still
    divergent after that.
 4. A kill between the two writes of the operation head left two heads.
-   `ref-state` refused, and `status` merged them.
+   `ref-state` refused, and `status` merged them in an on-disk workspace. A
+   writable projection refuses there instead: `status` and `diff` name
+   `log --ignore-working-copy`, which joins the heads
+   (`tests/writable_projection.sh`).
 
 ### Projected workspace with a conflict
 

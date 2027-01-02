@@ -210,6 +210,69 @@ shows "$root/empty.expected" diff --summary -r "$child"
     rm big.bin
 )
 echo "STAGED_DIFF_PASS packed=${PACKED_TREES:-0}"
+# Unclear states are refused while edits are staged. Nothing changes.
+op_heads() { find "$root/repo/.jj/repo/op_heads/heads" -type f ! -name lock | wc -l; }
+# refuses TEXT ARGUMENTS...: the command fails, says TEXT and changes nothing.
+refuses() {
+    local text=$1
+    shift
+    printf -- '--- %s\n' "$*"
+    if "$BIN" "$@" > "$root/out.txt" 2> "$root/err.txt"; then exit 1; fi
+    cat "$root/err.txt"
+    grep -qF -- "$text" "$root/err.txt"
+    test ! -s "$root/out.txt"
+    unchanged "$*"
+}
+# Several operation heads: a command at an earlier operation makes the second one.
+"$BIN" bookmark create side -r "$BASE" --at-op @-
+test "$(op_heads)" -eq 2
+saved_state > "$root/saved.before"
+refuses 'slicevcs log --ignore-working-copy' status
+refuses 'slicevcs log --ignore-working-copy' diff --summary
+test "$(op_heads)" -eq 2
+"$BIN" log --ignore-working-copy -r @ --no-graph -T commit_id > /dev/null
+test "$(op_heads)" -eq 1
+saved_state > "$root/saved.before"
+shows "$root/changes.expected" status
+grep -qxF "$staged_hint" "$root/out.txt"
+# A stale workspace: @ gets another tree, and the projection is not updated.
+operation=$("$BIN" op log --ignore-working-copy --no-graph -n1 -T id)
+"$BIN" restore --from 'root()' --into @ --ignore-working-copy
+saved_state > "$root/saved.before"
+for command in status 'diff --summary'; do
+    refuses 'The working copy is stale' $command
+    refuses 'The working copy is stale' $command --config snapshot.auto-update-stale=true
+done
+"$BIN" project-read base.txt > "$root/actual"
+cmp "$root/final-base" "$root/actual"
+"$BIN" op restore "$operation" --ignore-working-copy
+saved_state > "$root/saved.before"
+shows "$root/changes.expected" status
+# An unexpected file in the control folder.
+touch unexpected-local-file
+refuses 'unexpected file in projected workspace control directory' status
+refuses 'unexpected file in projected workspace control directory' diff --summary
+rm unexpected-local-file
+# status during project-write shows the state before or after each write.
+(
+    for i in $(seq -w 1 10); do "$BIN" project-write "race/$i.txt" "$root/input-a"; done
+) &
+writer=$!
+for i in $(seq 1 10); do
+    "$BIN" status > "$root/out.txt"
+    sed -n '/^[A-Z] /p' "$root/out.txt" > "$root/lines.txt"
+    sed '/^A race\//d' "$root/lines.txt" | diff "$root/changes.expected" -
+    seen=$(sed -n '/^A race\//p' "$root/lines.txt" | wc -l)
+    sed -n '/^A race\//p' "$root/lines.txt" |
+        diff <(for ((j = 1; j <= seen; j++)); do printf 'A race/%02d.txt\n' "$j"; done) -
+    grep -qxF "$staged_hint" "$root/out.txt"
+    grep -q '^Parent commit (@-): ' "$root/out.txt"
+    echo "status $i saw $seen of the new files"
+done
+wait "$writer"
+"$BIN" status > "$root/out.txt"
+test "$(grep -c '^A race/' "$root/out.txt")" -eq 10
+echo "STAGED_REFUSAL_PASS packed=${PACKED_TREES:-0}"
 # commit still saves the staged edits.
 "$BIN" commit -m staged-edits
 "$BIN" project-overlay-status > "$root/snapshot.json"
