@@ -1,6 +1,6 @@
 //! Jujutsu backend adapter. File content is native SliceFS; metadata uses the
 //! pinned interim SimpleBackend until the production metadata milestone.
-use std::{fmt, io, path::{Path, PathBuf}, pin::Pin, sync::{Arc, OnceLock}, time::SystemTime};
+use std::{collections::HashMap, fmt, io, path::{Path, PathBuf}, pin::Pin, sync::{Arc, OnceLock}, time::SystemTime};
 use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, io::AllowStdIo, stream::{self, BoxStream, StreamExt, TryStreamExt}};
 use jj_core::object_id::ObjectId;
@@ -200,15 +200,45 @@ impl SliceBackend {
     async fn rename_records(&self, paths: Option<Vec<RepoPathBuf>>, root: &CommitId, head: &CommitId)
         -> BackendResult<Vec<CopyRecord>> {
         let head_commit = self.read_commit(head).await?;
-        // A merge compared with one of its parents: no records, so that no
-        // removed path is hidden.
-        if head_commit.parents.len() > 1 && head_commit.parents.contains(root) { return Ok(Vec::new()); }
-        let root_commit = self.read_commit(root).await?;
-        let (Some(before), Some(after)) = (root_commit.root_tree.as_resolved(), head_commit.root_tree.as_resolved())
-            else { return Ok(Vec::new()); };
-        let mut records = self.tree_rename_records(before, after, root, head).await?;
+        let Some(after) = head_commit.root_tree.as_resolved() else { return Ok(Vec::new()); };
+        // A merge is shown against the joined tree of its parents. Each parent
+        // gets the same records, of paths that are removed or added against
+        // every parent. Other records can hide a removed file.
+        let mut records = if head_commit.parents.len() > 1 && head_commit.parents.contains(root) {
+            match self.merge_changes(&head_commit.parents, after).await? {
+                Some(changes) => self.records(&changes, root, head)?,
+                None => Vec::new(),
+            }
+        } else {
+            match self.resolved_tree(root).await? {
+                Some(before) => self.tree_rename_records(&before, after, root, head).await?,
+                None => Vec::new(),
+            }
+        };
         if let Some(paths) = paths { records.retain(|record| paths.contains(&record.target)); }
         Ok(records)
+    }
+    // None for a commit with an unresolved root tree.
+    async fn resolved_tree(&self, id: &CommitId) -> BackendResult<Option<TreeId>> {
+        Ok(self.read_commit(id).await?.root_tree.as_resolved().cloned())
+    }
+    // The changes that the tree has against every parent. None if a parent has
+    // an unresolved tree or a limit is passed.
+    async fn merge_changes(&self, parents: &[CommitId], after: &TreeId) -> BackendResult<Option<Vec<Change>>> {
+        let mut common: Option<Vec<Change>> = None;
+        for parent in parents {
+            let Some(before) = self.resolved_tree(parent).await? else { return Ok(None); };
+            let Some(changes) = self.tree_changes(&before, after).await? else { return Ok(None); };
+            match &mut common {
+                None => common = Some(changes),
+                Some(common) => {
+                    let by_path: HashMap<&RepoPathBuf, &Change> =
+                        changes.iter().map(|change| (&change.path, change)).collect();
+                    common.retain(|change| by_path.get(&change.path).is_some_and(|other| change.agrees(other)));
+                }
+            }
+        }
+        Ok(common)
     }
     // The records between two trees, with the given commit IDs.
     async fn tree_rename_records(&self, before: &TreeId, after: &TreeId, root: &CommitId, head: &CommitId)
@@ -387,7 +417,7 @@ mod content_contract {
 
     // Keeps content in memory. A key holds the index of the first equal block.
     #[derive(Default)]
-    struct FakeContent(Mutex<Vec<Arc<[u8]>>>);
+    pub(super) struct FakeContent(Mutex<Vec<Arc<[u8]>>>);
     fn fake_key(index: usize) -> [u8; 33] {
         let mut key = [0; 33];
         key[..8].copy_from_slice(&(index as u64).to_le_bytes());
@@ -433,7 +463,7 @@ mod content_contract {
     }
     impl SliceBackend {
         // As `init`, but with the given content and no pool.
-        fn with_content(path: &Path, packed_mode: bool, content: Arc<dyn Content>) -> Self {
+        pub(super) fn with_content(path: &Path, packed_mode: bool, content: Arc<dyn Content>) -> Self {
             let meta = SimpleBackend::init(path);
             let packed = packed_mode.then(|| crate::packed_trees::PackedTrees::init(path).unwrap());
             Self { meta, content, path: path.to_owned(), packed,
@@ -589,4 +619,111 @@ mod content_contract {
     #[cfg(unix)]
     #[test]
     fn slicefs_format_6() { slicefs_store(true, true, 6) }
+}
+
+// Copy records of merges, conflicts and limits, with content in memory.
+#[cfg(test)]
+mod rename_tests {
+    use super::{*, content_contract::FakeContent};
+    use futures::executor::block_on;
+    use jj_lib::{backend::{MillisSinceEpoch, Signature, Timestamp}, merge::Merge,
+        repo_path::RepoPathComponentBuf};
+
+    fn repository() -> (tempfile::TempDir, SliceBackend) {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = SliceBackend::with_content(dir.path(), false, Arc::new(FakeContent::default()));
+        (dir, backend)
+    }
+    fn save(backend: &SliceBackend, entries: Vec<(&str, TreeValue)>) -> TreeId {
+        let tree = Tree::from_sorted_entries(entries.into_iter()
+            .map(|(name, value)| (RepoPathComponentBuf::new(name.to_owned()).unwrap(), value))
+            .collect());
+        block_on(backend.write_tree(RepoPath::root(), &tree)).unwrap()
+    }
+    fn file(backend: &SliceBackend, bytes: &str) -> TreeValue {
+        let mut input = futures::io::Cursor::new(bytes.as_bytes());
+        let id = block_on(backend.write_file(RepoPath::root(), &mut input)).unwrap();
+        TreeValue::File { id, executable: false, copy_id: CopyId::placeholder() }
+    }
+    // A tree of files, given as (name, content) in name order.
+    fn files(backend: &SliceBackend, entries: &[(&str, &str)]) -> TreeId {
+        let entries = entries.iter().map(|&(name, bytes)| (name, file(backend, bytes))).collect();
+        save(backend, entries)
+    }
+    fn commit(backend: &SliceBackend, parents: &[&CommitId], root_tree: Merge<TreeId>) -> CommitId {
+        let signature = Signature { name: "renames".into(), email: "renames".into(),
+            timestamp: Timestamp { timestamp: MillisSinceEpoch(1000), tz_offset: 0 } };
+        let commit = Commit {
+            parents: if parents.is_empty() { vec![backend.root_commit_id().clone()] }
+                else { parents.iter().map(|&id| id.clone()).collect() },
+            predecessors: vec![], root_tree, conflict_labels: Merge::resolved(String::new()),
+            change_id: ChangeId::from_bytes(&[7; 16]), description: "renames".into(),
+            author: signature.clone(), committer: signature, secure_sig: None,
+        };
+        block_on(backend.write_commit(commit, None)).unwrap().0
+    }
+    fn records(backend: &SliceBackend, root: &CommitId, head: &CommitId) -> Vec<String> {
+        let stream = backend.get_copy_records(None, root, head).unwrap();
+        block_on(stream.try_collect::<Vec<_>>()).unwrap().into_iter()
+            .map(|r| format!("{}>{}", r.source.as_internal_file_string(), r.target.as_internal_file_string()))
+            .collect()
+    }
+
+    #[test]
+    fn merge_with_equal_bytes() {
+        let (_dir, backend) = repository();
+        let left = commit(&backend, &[], Merge::resolved(files(&backend, &[("x", "same")])));
+        let right = commit(&backend, &[], Merge::resolved(files(&backend, &[("y", "same")])));
+        let merge = commit(&backend, &[&left, &right], Merge::resolved(files(&backend, &[("z", "same")])));
+        assert!(records(&backend, &left, &merge).is_empty());
+        assert!(records(&backend, &right, &merge).is_empty());
+    }
+
+    #[test]
+    fn merge_renames_common_file() {
+        let (_dir, backend) = repository();
+        let left = commit(&backend, &[], Merge::resolved(files(&backend, &[("a", "a"), ("f", "same")])));
+        let right = commit(&backend, &[], Merge::resolved(files(&backend, &[("b", "b"), ("f", "same")])));
+        let merge = commit(&backend, &[&left, &right],
+            Merge::resolved(files(&backend, &[("a", "a"), ("b", "b"), ("g", "same")])));
+        assert_eq!(records(&backend, &left, &merge), ["f>g"]);
+        assert_eq!(records(&backend, &right, &merge), ["f>g"]);
+    }
+
+    #[test]
+    fn unresolved_root_gives_nothing() {
+        let (_dir, backend) = repository();
+        let before = files(&backend, &[("f", "same")]);
+        let after = files(&backend, &[("g", "same")]);
+        let conflict = Merge::from_vec(vec![before.clone(), before.clone(), after.clone()]);
+        let base = commit(&backend, &[], Merge::resolved(before.clone()));
+        let conflicted = commit(&backend, &[], conflict.clone());
+        // The same trees give a record if both roots are resolved.
+        let child = commit(&backend, &[&base], Merge::resolved(after.clone()));
+        assert_eq!(records(&backend, &base, &child), ["f>g"]);
+        let conflicted_head = commit(&backend, &[&base], conflict);
+        assert!(records(&backend, &base, &conflicted_head).is_empty());
+        let conflicted_root = commit(&backend, &[&conflicted], Merge::resolved(after.clone()));
+        assert!(records(&backend, &conflicted, &conflicted_root).is_empty());
+        let merge = commit(&backend, &[&base, &conflicted], Merge::resolved(after));
+        assert!(records(&backend, &base, &merge).is_empty());
+        assert!(records(&backend, &conflicted, &merge).is_empty());
+    }
+
+    #[test]
+    fn passed_limit_gives_nothing() {
+        let (_dir, backend) = repository();
+        // `x` moves to `y`, and a file below a chain of `depth` folders changes.
+        let result = |depth: usize| {
+            let chain = |bytes: &str| (0..depth).fold(file(&backend, bytes),
+                |value, _| TreeValue::Tree(save(&backend, vec![("d", value)])));
+            let before = save(&backend, vec![("d", chain("one")), ("x", file(&backend, "same"))]);
+            let after = save(&backend, vec![("d", chain("two")), ("y", file(&backend, "same"))]);
+            let base = commit(&backend, &[], Merge::resolved(before));
+            let head = commit(&backend, &[&base], Merge::resolved(after));
+            records(&backend, &base, &head)
+        };
+        assert_eq!(result(3), ["x>y"]);
+        assert!(result(Limits::default().depth + 1).is_empty());
+    }
 }

@@ -22,6 +22,20 @@ shows() {
     shift
     changes "$@" | diff <(LC_ALL=C sort "$expected") -
 }
+# repo NAME: a new repository, as the current directory.
+repo() {
+    mkdir "$root/$1"
+    cd "$root/$1"
+    "$BIN" init-slice "${extra[@]}"
+}
+id() { "$BIN" log --no-graph -r "$1" -T commit_id; }
+# merge_shows EXPECTED: `@` is a merge. Each command shows the same lines.
+merge_shows() {
+    shows "$1" status
+    shows "$1" diff --summary -r @
+    shows "$1" log --summary --no-graph -r @
+    shows "$1" show --summary @
+}
 
 mkdir "$root/repo"
 cd "$root/repo"
@@ -59,3 +73,95 @@ done
 shows "$root/renames.expected" log --summary --no-graph -r @-
 shows "$root/renames.expected" show --summary @-
 echo "RENAMES_PASS packed=${PACKED_TREES:-0}"
+# The parents hold the same bytes under different names: every removed path is shown.
+repo equal
+printf 'base\n' > base
+"$BIN" commit -m base
+BASE=$(id @-)
+printf 'same\n' > x
+"$BIN" commit -m left
+A=$(id @-)
+"$BIN" new "$BASE"
+printf 'same\n' > y
+"$BIN" commit -m right
+B=$(id @-)
+"$BIN" new "$A" "$B"
+rm x y
+printf 'same\n' > z
+printf '%s\n' 'D x' 'D y' 'A z' > "$root/equal.expected"
+merge_shows "$root/equal.expected"
+# Both parents hold `f`, so its move is one rename.
+repo common
+printf 'same\n' > f
+"$BIN" commit -m base
+BASE=$(id @-)
+printf 'a\n' > a
+"$BIN" commit -m left
+A=$(id @-)
+"$BIN" new "$BASE"
+printf 'b\n' > b
+"$BIN" commit -m right
+B=$(id @-)
+"$BIN" new "$A" "$B"
+mv f g
+printf '%s\n' 'R {f => g}' > "$root/common.expected"
+merge_shows "$root/common.expected"
+# A path argument: the old name shows the removal, the new name the rename.
+printf '%s\n' 'D f' > "$root/old.expected"
+shows "$root/old.expected" status f
+shows "$root/common.expected" status g
+# Two heads that moved the same file to different names.
+repo heads
+printf 'same\n' > x
+"$BIN" commit -m base
+BASE=$(id @-)
+mv x g1
+"$BIN" commit -m one
+H1=$(id @-)
+"$BIN" new "$BASE"
+mv x g2
+"$BIN" commit -m two
+H2=$(id @-)
+printf '%s\n' 'D x' 'A g1' 'A g2' > "$root/heads.expected"
+shows "$root/heads.expected" diff --summary -r "$H1|$H2"
+# Two roots with unrelated parents, which hold the same bytes under two names.
+repo roots
+"$BIN" new 'root()'
+printf 'same\n' > x
+"$BIN" commit -m x
+P1=$(id @-)
+printf 'c1\n' > c1
+"$BIN" commit -m c1
+C1=$(id @-)
+"$BIN" new 'root()'
+printf 'same\n' > y
+"$BIN" commit -m y
+P2=$(id @-)
+printf 'c2\n' > c2
+"$BIN" commit -m c2
+C2=$(id @-)
+test "$P1" != "$P2"
+"$BIN" new "$C1" "$C2"
+rm x y
+printf 'same\n' > z
+printf '%s\n' 'A c1' 'A c2' 'D x' 'D y' 'A z' > "$root/roots.expected"
+shows "$root/roots.expected" diff --summary -r "$C1|$C2|@"
+# A conflicted commit shows an add and a removal.
+repo conflict
+printf 'base\n' > c
+printf 'same\n' > m
+"$BIN" commit -m base
+BASE=$(id @-)
+printf 'left\n' > c
+"$BIN" commit -m left
+A=$(id @-)
+"$BIN" new "$BASE"
+printf 'right\n' > c
+"$BIN" commit -m right
+B=$(id @-)
+"$BIN" new "$A" "$B"
+test "$("$BIN" log --no-graph -r @ -T 'if(conflict, "conflict", "clean")')" = conflict
+mv m n
+printf '%s\n' 'D m' 'A n' > "$root/conflict.expected"
+shows "$root/conflict.expected" status
+echo "MERGE_RENAMES_PASS packed=${PACKED_TREES:-0}"

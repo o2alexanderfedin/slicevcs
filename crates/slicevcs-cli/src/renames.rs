@@ -17,6 +17,14 @@ pub(crate) struct Change{
     pub(crate) before:Option<TreeValue>,
     pub(crate) after:Option<TreeValue>,
 }
+impl Change{
+    /// Whether two changes of one path, from different parents, are the same
+    /// step: the same result, from the same file or from no file.
+    pub(crate) fn agrees(&self,other:&Change)->bool{
+        self.after==other.after&&(self.before==other.before
+            ||is_gone(self.before.as_ref())&&is_gone(other.before.as_ref()))
+    }
+}
 #[derive(Default,Serialize)]
 pub(crate) struct Counts{
     pub(crate) tree_reads:u64,
