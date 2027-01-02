@@ -99,6 +99,8 @@ mounted() {
     check refs '^REF_PUBLICATION_PASS:' bash "$TESTS/ref_publication.sh"
     check retention '^RETENTION_INVENTORY_PASS ' bash "$TESTS/retention_inventory.sh"
     check metadata '^METADATA_DIFF_PASS ' bash "$TESTS/metadata_diff.sh"
+    need_marker metadata '^DIFF_FORMAT_PASS '
+    need_marker metadata '^GIT_ORACLE_PASS$'
     local packed
     for packed in 0 1; do
         check "import-$packed" '^GIT_FIXTURE_FUSE_PASS:' env PACKED_TREES="$packed" bash "$TESTS/git_import_fixture.sh"

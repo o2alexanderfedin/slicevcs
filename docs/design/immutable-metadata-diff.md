@@ -121,6 +121,9 @@ symlink, a rename, added and removed folders, a type change, equal
 revisions, a repeated run and a passed limit. The dirty file in the
 workspace and the published operations and commits must not change.
 
+The same script then compares `diff-revisions`, `diff` and `status` with
+`git diff -M100% --no-rename-empty` on the same files, in both directions.
+
 ## Measured qualification (2026-12-29)
 
 History: this run measured the format before `v2`, where a rename was an
