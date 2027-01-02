@@ -14,7 +14,7 @@ Show exactly what changed between revisions and in staged work (#4): exact-conte
 ## Implementation Decisions
 
 ### Renames
-- Match Git for files that share the same content: pair files with the same file name first, then the rest in path order. Each removed file is used once; leftovers stay added or removed. Empty files are never paired. The result is always the same for the same two trees — **Reversibility:** costly — Phase 3 merge uses the same rule (user, 2027-01-01).
+- Match Git for files that share the same content: go through the added files in path order (byte order of the full path); each takes an unused removed file with the same content, preferring one with the same file name, else the first in path order. Each removed file is used once; leftovers stay added or removed. Empty files are never paired (`git diff --no-rename-empty`). Git's limit of 100 candidates is not copied. (Corrected on 2027-01-01: the question to the user described "same names first across all files", which is not what Git does. The user chose "Like Git", and a run of Git 2.50.1 confirmed this order. This is Option A in 02-RESEARCH.md.) The result is always the same for the same two trees — **Reversibility:** costly — Phase 3 merge uses the same rule (user, 2027-01-01).
 
 ### Script format
 - `diff-revisions` prints only a new format, `slicevcs-metadata-diff-v2`. A rename is one record with the old and the new path. v1 is removed, with no option to get it back — **Reversibility:** costly — scripts read it (user, 2027-01-01).
