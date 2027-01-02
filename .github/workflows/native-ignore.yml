@@ -62,8 +62,8 @@ jobs:
           bash tests/bootstrap.sh 2>&1 | tee ../build-logs/bootstrap-offline.log
           grep -qx BOOTSTRAP_OFFLINE_PASS ../build-logs/bootstrap-offline.log
           bash scripts/bootstrap.sh --release 2>&1 | tee ../build-logs/build.log
-          test "$(git -C ../jj rev-parse HEAD)" = 68d933c3a5c0ebaa6472ac73f23831ad6964f27b
-          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 62c00ee1432232e4474be5016029d5e112c6e74e
+          test "$(git -C ../jj rev-parse HEAD)" = 52ef94d4a9df4da33e41792db5bc4746bf89d6a6
+          test "$(git -C ../jj rev-parse 'HEAD^{tree}')" = 77379f62671fc943976749e449d3849d8c7d78c4
           test -z "$(git -C ../jj status --porcelain)"
           test "$(git -C ../slicefs rev-parse HEAD)" = b09850e4621a3a94cf9fba5961dbd458a0e74359
           test -z "$(git -C ../slicefs status --porcelain)"
@@ -121,8 +121,8 @@ jobs:
           grep -Fxq "source_commit=$(git rev-parse HEAD)" ../bin/provenance.txt
           grep -Fxq "source_tree=$(git rev-parse 'HEAD^{tree}')" ../bin/provenance.txt
           grep -Fxq "cargo_lock_blob=$(git hash-object Cargo.lock)" ../bin/provenance.txt
-          grep -Fxq 'jj_commit=68d933c3a5c0ebaa6472ac73f23831ad6964f27b' ../bin/provenance.txt
-          grep -Fxq 'jj_tree=62c00ee1432232e4474be5016029d5e112c6e74e' ../bin/provenance.txt
+          grep -Fxq 'jj_commit=52ef94d4a9df4da33e41792db5bc4746bf89d6a6' ../bin/provenance.txt
+          grep -Fxq 'jj_tree=77379f62671fc943976749e449d3849d8c7d78c4' ../bin/provenance.txt
           grep -Fxq 'slicefs_commit=b09850e4621a3a94cf9fba5961dbd458a0e74359' ../bin/provenance.txt
           (cd ../bin && sha256sum -c slicevcs.sha256 && chmod +x slicevcs && ./slicevcs --version)
           # Same isolated, disposable Ubuntu VM operations proven by #104.

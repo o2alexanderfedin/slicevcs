@@ -115,14 +115,32 @@ PY
 else
     cp "$root/input-a" "$root/final-base"
 fi
-# Normal JJ status snapshots; commit publishes the snapshot into history.
-"$BIN" status
+# status shows the staged edits and leaves them staged. Nothing is written.
+saved_state() (
+    cd "$root"
+    sha256sum projected/.jj/working_copy/projection.json
+    find repo/.jj/repo -type f ! -path '*/store/slice-chunks/*' \
+        ! -name lock ! -name '*.lock' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+)
+staged_hint='Hint: The projection has staged edits that are not in `@` yet. The next command that saves the workspace, such as `slicevcs commit`, records them.'
+# Writes the index, if it is not there yet. The staged edits stay staged.
+"$BIN" log --ignore-working-copy -r @ --no-graph -T commit_id > /dev/null
+saved_state > "$root/saved.before"
+"$BIN" status > "$root/status.txt"
+cat "$root/status.txt"
+saved_state > "$root/saved.after"
+diff "$root/saved.before" "$root/saved.after"
+(cd "$root"; sha256sum saved.before saved.after)
+printf '%s\n' 'M base.txt' 'A fresh/new.bin' 'D gone.txt' 'A one.bin' 'A run.sh' 'A two.bin' > "$root/changes.expected"
+grep -E '^[A-Z] ' "$root/status.txt" | diff "$root/changes.expected" -
+grep -qxF "$staged_hint" "$root/status.txt"
+# commit still saves the staged edits.
+"$BIN" commit -m staged-edits
 "$BIN" project-overlay-status > "$root/snapshot.json"
 python3 - "$root/snapshot.json" <<'PY'
 import json,sys
 s=json.load(open(sys.argv[1])); assert s["overlay"] is None
 PY
-"$BIN" commit -m staged-edits
 REV=$("$BIN" log -r '@-' --no-graph -T commit_id)
 for path in fresh/new.bin one.bin two.bin; do
     "$BIN" file show -r "$REV" "$path" > "$root/reopened"
@@ -136,4 +154,17 @@ cmp "$root/original" "$root/reopened"
 cmp "$root/repo/gone.txt" "$root/reopened"
 if "$BIN" file show -r "$REV" gone.txt; then exit 1; fi
 test -z "$(find . -mindepth 1 -maxdepth 1 ! -name .jj -print -quit)"
+# Staged edits that undo the changes of @ give an empty list, and the hint.
+"$BIN" project-write base.txt "$root/input-exec" --replace
+"$BIN" log -r @ --no-graph -T commit_id > /dev/null
+"$BIN" project-write base.txt "$root/final-base" --replace
+saved_state > "$root/saved.before"
+"$BIN" status > "$root/status.txt"
+cat "$root/status.txt"
+saved_state > "$root/saved.after"
+diff "$root/saved.before" "$root/saved.after"
+grep -qxF 'The working copy has no changes.' "$root/status.txt"
+if grep -E '^[A-Z] ' "$root/status.txt"; then exit 1; fi
+grep -qxF "$staged_hint" "$root/status.txt"
+echo "STAGED_STATUS_PASS packed=${PACKED_TREES:-0}"
 echo "WRITABLE_OVERLAY_CLI_PASS"

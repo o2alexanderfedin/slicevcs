@@ -1,8 +1,101 @@
 diff --git a/cli/src/cli_util.rs b/cli/src/cli_util.rs
-index 7bb6fc4..f3caa48 100644
+index 7bb6fc4..15f2638 100644
 --- a/cli/src/cli_util.rs
 +++ b/cli/src/cli_util.rs
-@@ -786,12 +786,14 @@ impl CommandHelper {
+@@ -482,6 +482,59 @@ impl CommandHelper {
+         ui: &Ui,
+     ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
+         let workspace = self.load_workspace()?;
++        self.snapshot_helper(ui, workspace).await
++    }
++
++    /// Like [`Self::workspace_helper_with_stats()`], but staged edits of a
++    /// working copy that keeps them are returned as a tree instead of being
++    /// snapshotted. In that case no operation is written.
++    #[instrument(skip(self, ui))]
++    pub async fn workspace_helper_keeping_staged(
++        &self,
++        ui: &Ui,
++    ) -> Result<(WorkspaceCommandHelper, SnapshotStats, Option<MergedTree>), CommandError> {
++        let workspace = self.load_workspace()?;
++        // Decided by the type of working copy, not by what is staged now, so
++        // that an edit staged after this check is not snapshotted either.
++        if !self.is_working_copy_writable() || !workspace.working_copy().keeps_staged_edits() {
++            let (workspace_command, stats, _) = self.snapshot_helper(ui, workspace).await?;
++            return Ok((workspace_command, stats, None));
++        }
++        let env = self.workspace_environment(ui, &workspace)?;
++        // Not resolve_operation(): it writes an operation to merge several heads.
++        let op_head = {
++            let repo_loader = workspace.repo_loader();
++            let op_heads_store = repo_loader.op_heads_store();
++            let mut op_heads = op_heads_store.get_op_heads().await?;
++            if op_heads.len() != 1 {
++                // Another command can be between adding its new head and
++                // removing the old one.
++                let _lock = op_heads_store.lock().await?;
++                op_heads = op_heads_store.get_op_heads().await?;
++            }
++            let [op_head_id] = op_heads.as_slice() else {
++                return Err(user_error(
++                    "Cannot show staged edits: the repository has several operation heads",
++                )
++                .hinted(
++                    "Run `slicevcs log --ignore-working-copy` once. It joins the operation heads \
++                     and keeps the staged edits.",
++                ));
++            };
++            repo_loader.load_operation(op_head_id).await?
++        };
++        let mut workspace_command = self
++            .load_from_operation(ui, workspace, env, op_head, false)
++            .await?;
++        let staged_tree = workspace_command.runner.staged_tree().await?;
++        Ok((workspace_command, SnapshotStats::default(), staged_tree))
++    }
++
++    async fn snapshot_helper(
++        &self,
++        ui: &Ui,
++        workspace: Workspace,
++    ) -> Result<(WorkspaceCommandHelper, SnapshotStats, bool), CommandError> {
+         let env = self.workspace_environment(ui, &workspace)?;
+         // Acquire the lock to ensure that the loaded repo points to the head
+         // operation whose refs should be synchronized with the Git repo. This
+@@ -544,10 +597,23 @@ impl CommandHelper {
+         &self,
+         ui: &Ui,
+         workspace: Workspace,
+-        mut env: WorkspaceCommandEnvironment,
++        env: WorkspaceCommandEnvironment,
+     ) -> Result<WorkspaceCommandHelper, CommandError> {
+         let op_head =
+             self.resolve_operation(ui, workspace.repo_loader(), workspace.workspace_name())?;
++        let may_snapshot_working_copy = self.is_working_copy_writable();
++        self.load_from_operation(ui, workspace, env, op_head, may_snapshot_working_copy)
++            .await
++    }
++
++    async fn load_from_operation(
++        &self,
++        ui: &Ui,
++        workspace: Workspace,
++        mut env: WorkspaceCommandEnvironment,
++        op_head: Operation,
++        may_snapshot_working_copy: bool,
++    ) -> Result<WorkspaceCommandHelper, CommandError> {
+         let repo = workspace.load_at(&op_head).await?;
+         if let Err(err) = jj_frontend::revset_util::try_resolve_trunk_alias(
+             repo.as_ref(),
+@@ -579,7 +645,6 @@ impl CommandHelper {
+             // loaded, and the fallback can't add new ones.
+             base_env.reload_revset_expressions(&mut WorkspaceEnvironmentDiagnostics::new())?;
+         }
+-        let may_snapshot_working_copy = self.is_working_copy_writable();
+         WorkspaceCommandHelper::new(
+             ui,
+             workspace,
+@@ -786,12 +851,14 @@ impl CommandHelper {
                      .await?;
                  let merged_stats = {
                      let SnapshotStats {
@@ -17,7 +110,33 @@ index 7bb6fc4..f3caa48 100644
                          untracked_paths,
                          invalid_utf8_paths,
                      }
-@@ -3699,7 +3701,7 @@ pub fn print_snapshot_stats(
+@@ -1824,6 +1891,25 @@ impl WorkspaceOperationRunner {
+         }
+     }
+ 
++    /// Returns the staged tree of a working copy that keeps staged edits,
++    /// after the same stale check as a snapshot. It starts no transaction and
++    /// leaves the working copy unchanged. Returns `None` if nothing is staged
++    /// or the workspace was deleted.
++    #[instrument(skip_all)]
++    pub async fn staged_tree(&mut self) -> Result<Option<MergedTree>, RunnerError> {
++        let workspace_name = self.workspace_name().to_owned();
++        let repo = self.repo().clone();
++        // Dropped without finish(), so nothing is saved.
++        let mut locked_ws = self.workspace.start_working_copy_mutation().await?;
++        let Some((repo, _)) =
++            handle_stale_working_copy(locked_ws.locked_wc(), repo, &workspace_name).await?
++        else {
++            return Ok(None);
++        };
++        self.user_repo = ReadonlyUserRepo::new(repo, self.env.new_id_prefix_context());
++        Ok(locked_ws.locked_wc().staged_tree().cloned())
++    }
++
+     #[instrument(skip_all)]
+     async fn snapshot_working_copy(
+         &mut self,
+@@ -3699,7 +3785,7 @@ pub fn print_snapshot_stats(
              UntrackedReason::FileNotAutoTracked => None,
          });
      if let Some(size) = large_files_sizes.max() {
@@ -26,7 +145,7 @@ index 7bb6fc4..f3caa48 100644
      }
      Ok(())
  }
-@@ -3714,14 +3716,20 @@ pub fn print_large_file_hint(
+@@ -3714,14 +3800,20 @@ pub fn print_large_file_hint(
      ui: &Ui,
      max_size: u64,
      large_files: Option<&[String]>,
@@ -48,7 +167,7 @@ index 7bb6fc4..f3caa48 100644
      This will track the file(s) regardless of size."
              );
              (command, extra)
-@@ -3732,10 +3740,10 @@ pub fn print_large_file_hint(
+@@ -3732,10 +3824,10 @@ pub fn print_large_file_hint(
          ui.hint_default(),
          r"
          This is to prevent large files from being added by accident. To fix this:
@@ -83,6 +202,84 @@ index 9d0e452..deea342 100644
      }
      Ok(())
  }
+diff --git a/cli/src/commands/status.rs b/cli/src/commands/status.rs
+index 4584450..5226036 100644
+--- a/cli/src/commands/status.rs
++++ b/cli/src/commands/status.rs
+@@ -70,7 +70,8 @@ pub(crate) async fn cmd_status(
+     command: &CommandHelper,
+     args: &StatusArgs,
+ ) -> Result<(), CommandError> {
+-    let (workspace_command, snapshot_stats, _) = command.workspace_helper_with_stats(ui).await?;
++    let (workspace_command, snapshot_stats, staged_tree) =
++        command.workspace_helper_keeping_staged(ui).await?;
+     print_snapshot_stats(
+         ui,
+         &snapshot_stats,
+@@ -85,7 +86,14 @@ pub(crate) async fn cmd_status(
+     let formatter = formatter.as_mut();
+ 
+     if let Some(wc_commit) = &maybe_wc_commit {
+-        let status = collect_working_copy_status(repo.as_ref(), wc_commit, snapshot_stats).await?;
++        let mut status =
++            collect_working_copy_status(repo.as_ref(), wc_commit, snapshot_stats).await?;
++        let has_staged_edits = staged_tree
++            .as_ref()
++            .is_some_and(|tree| tree.tree_ids() != status.tree.tree_ids());
++        if let Some(tree) = &staged_tree {
++            status.tree = tree.clone();
++        }
+         print_unmatched_explicit_paths(ui, &workspace_command, &fileset_expression, [&status.tree])
+             .await?;
+ 
+@@ -94,11 +102,27 @@ pub(crate) async fn cmd_status(
+         } else {
+             if status.has_any_tracked_changes() {
+                 let mut copy_records = CopyRecords::default();
+-                for parent in &status.parents {
+-                    let records =
+-                        get_copy_records(repo.store(), parent.id(), status.commit.id(), &matcher)
+-                            .await?;
+-                    copy_records.add_records(records);
++                if staged_tree.is_some() {
++                    let records = workspace_command
++                        .working_copy()
++                        .tree_copy_records(&status.parent_tree, &status.tree)
++                        .await?;
++                    copy_records.add_records(
++                        records
++                            .into_iter()
++                            .filter(|record| matcher.matches(&record.target)),
++                    );
++                } else {
++                    for parent in &status.parents {
++                        let records = get_copy_records(
++                            repo.store(),
++                            parent.id(),
++                            status.commit.id(),
++                            &matcher,
++                        )
++                        .await?;
++                        copy_records.add_records(records);
++                    }
+                 }
+                 let diff_renderer = workspace_command.diff_renderer(vec![DiffFormat::Summary]);
+                 let width = ui.term_width();
+@@ -143,6 +167,14 @@ pub(crate) async fn cmd_status(
+             }
+         }
+ 
++        if has_staged_edits {
++            writeln!(
++                formatter.labeled("hint").with_heading("Hint: "),
++                "The projection has staged edits that are not in `@` yet. The next command that \
++                 saves the workspace, such as `slicevcs commit`, records them."
++            )?;
++        }
++
+         let template = workspace_command.commit_summary_template();
+         write!(formatter, "Working copy  (@) : ")?;
+         template.format(&status.commit, formatter)?;
 diff --git a/local-working-copy/src/local_working_copy.rs b/local-working-copy/src/local_working_copy.rs
 index d7bb565..65bfd45 100644
 --- a/local-working-copy/src/local_working_copy.rs
@@ -398,10 +595,55 @@ index d7bb565..65bfd45 100644
          Ok((tree_state.current_tree().clone(), stats))
      }
 diff --git a/working-copy/src/working_copy.rs b/working-copy/src/working_copy.rs
-index 7908d57..0576f77 100644
+index 7908d57..1d29adb 100644
 --- a/working-copy/src/working_copy.rs
 +++ b/working-copy/src/working_copy.rs
-@@ -224,6 +224,8 @@ pub type SnapshotProgress<'a> = dyn Fn(&RepoPath) + 'a + Sync;
+@@ -25,6 +25,8 @@ use std::sync::Arc;
+ use async_trait::async_trait;
+ use jj_config::settings::UserSettings;
+ use jj_core::backend::BackendError;
++use jj_core::backend::BackendResult;
++use jj_core::backend::CopyRecord;
+ use jj_core::commit::Commit;
+ use jj_core::matchers::Matcher;
+ use jj_core::merged_tree::MergedTree;
+@@ -65,6 +67,22 @@ pub trait WorkingCopy: Any + Send {
+     /// Locks the working copy and returns an instance with methods for updating
+     /// the working copy files and state.
+     async fn start_mutation(&self) -> Result<Box<dyn LockedWorkingCopy>, WorkingCopyStateError>;
++
++    /// Whether this working copy holds staged edits that `status` and `diff`
++    /// show and leave staged instead of snapshotting them.
++    fn keeps_staged_edits(&self) -> bool {
++        false
++    }
++
++    /// Copy records between two trees. Used where a staged tree is shown,
++    /// because that tree has no commit ID.
++    async fn tree_copy_records(
++        &self,
++        _from: &MergedTree,
++        _to: &MergedTree,
++    ) -> BackendResult<Vec<CopyRecord>> {
++        Ok(vec![])
++    }
+ }
+ 
+ impl dyn WorkingCopy {
+@@ -106,6 +124,12 @@ pub trait LockedWorkingCopy: Any + Send {
+     /// The tree at the time the lock was taken
+     fn old_tree(&self) -> &MergedTree;
+ 
++    /// The tree with the staged edits that are not snapshotted yet. `None` if
++    /// there are none or the working copy does not keep staged edits.
++    fn staged_tree(&self) -> Option<&MergedTree> {
++        None
++    }
++
+     /// Snapshot the working copy. Returns the tree and stats.
+     async fn snapshot(
+         &mut self,
+@@ -224,6 +248,8 @@ pub type SnapshotProgress<'a> = dyn Fn(&RepoPath) + 'a + Sync;
  /// Stats about a snapshot operation on a working copy.
  #[derive(Clone, Debug, Default)]
  pub struct SnapshotStats {

@@ -46,7 +46,8 @@ setup_projection() {
     "$BIN" new "$B"
     printf 'c\n' > "$dir/c.src"
     "$BIN" project-write c.txt "$dir/c.src"
-    "$BIN" status
+    # log saves the staged file. status would leave it staged.
+    "$BIN" log -r @ --no-graph -T commit_id > /dev/null
     [[ $(files_of @) == b.txt,base.txt,c.txt ]]
 }
 
