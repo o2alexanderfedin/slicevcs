@@ -348,4 +348,18 @@ mod tests {
             result => panic!("invalid racing proposal result: {result:?}"),
         }
     }
+
+    #[test]
+    fn invalid_trusted_identity_makes_no_guard() {
+        let guard = |trust: TrustConfig| {
+            let authority = Arc::new(TenantAuthority::new(TENANT, epoch(1), Policy::default()).unwrap());
+            GuardedRef::new(authority, State::new(scope(), 0, None).unwrap(), trust)
+        };
+        assert!(guard(config(KEY)).is_ok());
+        assert!(guard(config("SHA256:abc")).is_err());
+        let mut actor = config(KEY);
+        actor.actor = "-user".into();
+        // The text does not say which check failed.
+        assert_eq!(guard(actor).err().unwrap().to_string(), "signed ref proposal rejected");
+    }
 }

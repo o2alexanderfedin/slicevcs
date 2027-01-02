@@ -204,4 +204,26 @@ mod tests{
         assert_eq!(lines.len(),5);
         assert_eq!(lines[4]["record"],"complete");
     }
+
+    #[test]
+    fn changed_gitlink_is_reported_as_gitlink(){
+        let (_dir,backend)=backend();
+        let gitlink=|id:u8|TreeValue::GitSubmodule(jj_lib::backend::CommitId::from_bytes(&[id;20]));
+        let a=tree(&backend,vec![("sub",gitlink(1))]);
+        let b=tree(&backend,vec![("sub",gitlink(2))]);
+        let (passed,lines)=run(&backend,&a,&b,10);
+        assert!(passed);
+        assert_eq!(lines[1],json!({"record":"change","path":"sub","change":"modified",
+            "before":{"kind":"gitlink"},"after":{"kind":"gitlink"},
+            "content_changed":true,"executable_changed":null,"copy_metadata_changed":null}));
+    }
+
+    #[test]
+    fn missing_tree_prints_nothing(){
+        let (_dir,backend)=backend();
+        let a=tree(&backend,vec![("a",file(1,false))]);
+        let missing=TreeValue::Tree(TreeId::from_bytes(&[9;64]));
+        let b=tree(&backend,vec![("d",missing)]);
+        assert_eq!(run(&backend,&a,&b,10),(false,vec![]));
+    }
 }

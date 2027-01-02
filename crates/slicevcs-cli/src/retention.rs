@@ -350,4 +350,66 @@ mod tests {
         check_hash(&expected, &RawBytes(b"")).unwrap();
         assert!(check_hash(&expected, &RawBytes(b"changed")).is_err());
     }
+
+    use crate::native_ignore_tests::fixture;
+    use futures::executor::block_on;
+    use jj_core::{backend::Tree, merged_tree::MergedTree, repo_path::RepoPathComponentBuf};
+    use jj_lib::{local_working_copy::LocalWorkingCopyFactory, repo::Repo as _, workspace::Workspace};
+
+    // A repository with one commit, whose tree has the given file in folder "d".
+    fn repository(file: impl FnOnce(&std::sync::Arc<jj_core::store::Store>) -> TreeValue) -> (tempfile::TempDir, Workspace) {
+        let temp = tempfile::tempdir().unwrap();
+        let (workspace, repo) = block_on(fixture(temp.path(), &LocalWorkingCopyFactory {}));
+        let store = repo.store();
+        let tree = |name: &str, value| {
+            let name = RepoPathComponentBuf::new(name.to_owned()).unwrap();
+            block_on(store.write_tree(RepoPath::root(), Tree::from_sorted_entries(vec![(name, value)]))).unwrap().id().clone()
+        };
+        let root = tree("d", TreeValue::Tree(tree("f", file(store))));
+        let mut tx = repo.start_transaction();
+        let tree = MergedTree::resolved(store.clone(), root);
+        block_on(tx.repo_mut().new_commit(vec![store.root_commit_id().clone()], tree).write()).unwrap();
+        block_on(tx.commit("fixture")).unwrap();
+        (temp, workspace)
+    }
+    fn file(id: FileId, copy_id: CopyId) -> TreeValue {
+        TreeValue::File { id, executable: false, copy_id }
+    }
+
+    #[test]
+    fn object_limit_covers_the_manifest_of_a_large_file() {
+        // Bytes that do not repeat, so the file has many chunks and a manifest.
+        let mut state = 1_u64;
+        let bytes: Vec<u8> = (0..3 * 1024 * 1024).map(|_| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        }).collect();
+        let (_temp, workspace) = repository(|store| {
+            let mut input = futures::io::Cursor::new(bytes);
+            file(block_on(store.write_file(RepoPath::root(), &mut input)).unwrap(), CopyId::placeholder())
+        });
+        let run = |max| block_on(inventory(workspace.repo_loader(), max, u64::MAX));
+        let all = run(u64::MAX).unwrap();
+        assert!(all.complete && !all.gc_eligible);
+        // The empty tree, the folder and the root tree.
+        assert_eq!((all.trees.len(), all.files.len(), all.distinct_chunk_bytes_verified), (3, 1, 3 * 1024 * 1024));
+        assert!(all.slice_objects.len() > 2 && all.slice_objects.contains(&all.files[0]));
+        for max in [0, 1, all.typed_objects / 2, all.typed_objects - 1] {
+            let error = run(max).unwrap_err().to_string();
+            assert_eq!(error, "retention inventory object limit exceeded; no complete result", "{max}");
+        }
+        assert_eq!(run(all.typed_objects).unwrap().typed_objects, all.typed_objects);
+    }
+
+    #[test]
+    fn unknown_file_references_give_no_inventory() {
+        for (id, copy_id, text) in [
+            (33, CopyId::from_bytes(&[1; 64]), "copy history unsupported by native retention inventory"),
+            (32, CopyId::placeholder(), "invalid object ID length"),
+        ] {
+            let (_temp, workspace) = repository(|_| file(FileId::from_bytes(&vec![1; id]), copy_id));
+            let error = block_on(inventory(workspace.repo_loader(), u64::MAX, u64::MAX)).unwrap_err().to_string();
+            assert!(error.starts_with(text), "{error}");
+        }
+    }
 }

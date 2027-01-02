@@ -561,4 +561,146 @@ mod tests {
         assert!(error.contains("unknown field `future`"),"{error}");
         assert_eq!(fs::read(&path).unwrap(),before);
     }
+
+    use futures::executor::block_on;
+    use jj_lib::{gitignore::GitIgnoreFile,matchers::{EverythingMatcher,NothingMatcher},
+        repo::{ReadonlyRepo,Repo as _},workspace::Workspace};
+    use crate::native_ignore_tests::{conflicted_commit,fixture};
+
+    fn repo_path(text:&str)->&RepoPath {RepoPath::from_internal_string(text).unwrap()}
+    fn put(text:&str)->FileEdit {
+        let mut source=tempfile::tempfile().unwrap();
+        source.write_all(text.as_bytes()).unwrap();
+        io::Seek::rewind(&mut source).unwrap();
+        FileEdit::Put {source,replace:false,executable:false}
+    }
+    fn workspace(writable:bool)->(tempfile::TempDir,Workspace,Arc<ReadonlyRepo>) {
+        let temp=tempfile::tempdir().unwrap();
+        let (workspace,repo)=block_on(fixture(temp.path(),&Factory {writable}));
+        (temp,workspace,repo)
+    }
+    fn projected(workspace:&Workspace)->&Projected {workspace.working_copy().downcast_ref().unwrap()}
+    fn is_error(error:&io::Error,kind:io::ErrorKind,text:&str) {
+        assert!(error.kind()==kind && error.to_string().contains(text),"{error:?}");
+    }
+
+    #[test]
+    fn stale_or_impossible_edits_change_nothing() {
+        let (temp,workspace,_repo)=workspace(true);
+        let view=projected(&workspace).projection();
+        let (empty,op)=view.generation().unwrap();
+        let root=block_on(view.stage_at(&empty,&op,repo_path("d/f"),put("one"))).unwrap();
+        assert_eq!(view.active_root().unwrap(),root);
+        let state=temp.path().join(".jj/working_copy").join(STATE);
+        let before=fs::read(&state).unwrap();
+        let rename=|root,op:&str,from,to|block_on(view.rename_at(root,op,repo_path(from),repo_path(to))).unwrap_err();
+        let (stale,absent)=(io::ErrorKind::WouldBlock,io::ErrorKind::NotFound);
+        // A handle from before the first edit, then one from another operation.
+        for (root,op) in [(&empty,op.as_str()),(&root,"00")] {
+            let error=block_on(view.stage_at(root,op,repo_path("d/f"),FileEdit::Remove)).unwrap_err();
+            is_error(&error,stale,"stale projection generation");
+            is_error(&rename(root,op,"d/f","d/g"),stale,"stale projection generation");
+        }
+        is_error(&rename(&root,&op,"d/absent","d/g"),absent,"rename source does not exist");
+        is_error(&rename(&root,&op,"d/f/x","d/f/y"),io::ErrorKind::Unsupported,"rename parent is not a directory");
+        assert_eq!(fs::read(&state).unwrap(),before);
+        let renamed=block_on(view.rename_at(&root,&op,repo_path("d/f"),repo_path("d/g"))).unwrap();
+        assert!(block_on(view.value(&renamed,repo_path("d/g"))).is_ok());
+        is_error(&block_on(view.value(&renamed,repo_path("d/f"))).unwrap_err(),absent,"projected path not found");
+    }
+
+    #[test]
+    fn staged_edits_are_never_lost_by_a_mutation() {
+        let (temp,workspace,repo)=workspace(true);
+        let wc=projected(&workspace);
+        let view=wc.projection();
+        let (empty,op)=view.generation().unwrap();
+        let root=block_on(view.stage_at(&empty,&op,repo_path("f"),put("one"))).unwrap();
+        let state=temp.path().join(".jj/working_copy").join(STATE);
+        let before=fs::read(&state).unwrap();
+        let operation=wc.operation_id().clone();
+        let start=||block_on(wc.start_mutation()).unwrap();
+        let root_commit=block_on(repo.store().root_commit());
+
+        let error=format!("{:?}",block_on(start().finish(operation.clone())).err().unwrap());
+        assert!(error.contains("pending overlay must be snapshotted"),"{error}");
+        let error=format!("{:?}",block_on(start().recover(&root_commit)).unwrap_err());
+        assert!(error.contains("pending overlay; snapshot edits"),"{error}");
+        assert_eq!(fs::read(&state).unwrap(),before);
+
+        let mut locked=start();
+        let options=SnapshotOptions {base_ignores:GitIgnoreFile::empty(),progress:None,
+            start_tracking_matcher:&EverythingMatcher,force_tracking_matcher:&NothingMatcher,max_new_file_size:u64::MAX};
+        let (tree,_)=block_on(locked.snapshot(&options)).unwrap();
+        assert_eq!(tree.tree_ids().as_resolved(),Some(&root));
+        let error=format!("{:?}",block_on(locked.reset(&root_commit)).unwrap_err());
+        assert!(error.contains("reset to a different tree requires a writable overlay"),"{error}");
+        let error=format!("{:?}",block_on(locked.set_sparse_patterns(vec![repo_path("d").to_owned()])).unwrap_err());
+        assert!(error.contains("sparse patterns not supported"),"{error}");
+        let all=locked.sparse_patterns().unwrap().to_vec();
+        assert_eq!(all,[RepoPathBuf::root()]);
+        block_on(locked.set_sparse_patterns(all)).unwrap();
+        locked.rename_workspace("renamed".into());
+        let wc=block_on(locked.finish(operation.clone())).unwrap();
+        assert_eq!(wc.workspace_name().as_str(),"renamed");
+        let saved=read_state(state.parent().unwrap()).unwrap();
+        assert_eq!((saved.workspace.as_str(),saved.tree,saved.overlay),("renamed",root.hex(),None));
+
+        // The edit is now the baseline: a reset to the same tree is allowed,
+        // and another revision can be selected, but not a conflict.
+        let mut tx=repo.start_transaction();
+        let tree=MergedTree::resolved(repo.store().clone(),root.clone());
+        let same=block_on(tx.repo_mut().new_commit(vec![root_commit.id().clone()],tree).write()).unwrap();
+        let conflict=block_on(conflicted_commit(&repo));
+        let mut locked=block_on(wc.start_mutation()).unwrap();
+        block_on(locked.reset(&same)).unwrap();
+        let error=format!("{:?}",block_on(locked.recover(&conflict)).unwrap_err());
+        assert!(error.contains("projection supports resolved trees only"),"{error}");
+        block_on(locked.recover(&root_commit)).unwrap();
+        block_on(locked.finish(operation)).unwrap();
+        assert_eq!(view.active_root().unwrap(),empty);
+    }
+
+    #[test]
+    fn fixed_and_read_only_views_refuse_edits() {
+        let (_temp,workspace,repo)=workspace(false);
+        let view=projected(&workspace).projection();
+        let (root,op)=view.generation().unwrap();
+        let unsupported=io::ErrorKind::Unsupported;
+        let edit=|view:&Projection|block_on(view.stage_at(&root,&op,repo_path("f"),put("one"))).unwrap_err();
+        is_error(&edit(&view),unsupported,"project-add --writable is required");
+        let fixed=Projection::fixed(repo.store().clone(),root.clone()).unwrap();
+        is_error(&edit(&fixed),unsupported,"fixed revision is immutable");
+        is_error(&fixed.generation().unwrap_err(),unsupported,"fixed revision");
+        assert_eq!(fixed.active_root().unwrap(),root);
+        let error=Projection::fixed(repo.store().clone(),TreeId::from_bytes(&[1;32])).err().unwrap();
+        is_error(&error,io::ErrorKind::InvalidData,"wrong root tree id length");
+        assert_eq!(view.active_root().unwrap(),root);
+    }
+
+    #[test]
+    fn malformed_ids_in_the_state_are_refused() {
+        let (temp,_workspace,repo)=workspace(true);
+        let directory=temp.path().join(".jj/working_copy");
+        let load=||Projected::load(repo.store().clone(),temp.path().to_owned(),directory.clone(),true);
+        load().unwrap();
+        let change:[(fn(&mut State),&str);4]=[
+            (|s|s.tree="ab".into(),"wrong root tree id length"),
+            (|s|s.overlay=Some("xyz".into()),"invalid root tree id"),
+            (|s|s.operation="xyz".into(),"invalid operation id"),
+            (|s|s.operation=String::new(),"invalid operation id"),
+        ];
+        for (change,text) in change {
+            let mut state=read_state(&directory).unwrap();
+            let valid=fs::read(directory.join(STATE)).unwrap();
+            change(&mut state);
+            save_state(&directory,&state).unwrap();
+            let before=fs::read(directory.join(STATE)).unwrap();
+            let error=format!("{:?}",load().err().unwrap());
+            assert!(error.contains(text),"{error}");
+            assert_eq!(fs::read(directory.join(STATE)).unwrap(),before);
+            fs::write(directory.join(STATE),valid).unwrap();
+        }
+        load().unwrap();
+    }
 }

@@ -562,4 +562,26 @@ mod tests {
         assert_eq!(verify_ssh_transition(&wire, &grant, &current, program, &unknown, None), Err(Error::BadSignature));
         assert_eq!(verify(&ad.to_wire(b"invalid signature").unwrap()), Err(Error::BadSignature));
     }
+
+    #[test]
+    fn relative_trust_paths_are_refused() {
+        // A relative path would depend on the current directory of the process.
+        let program = Path::new("/usr/bin/ssh-keygen");
+        let absolute = Path::new("/nonexistent/test-only");
+        let relative = Path::new("test-only");
+        let proposal = ad(scope(), 1, None, Some([3; 64]));
+        assert_eq!(proposal.target(), Some(&[3; 64]));
+        for (ssh, key) in [(relative, absolute), (program, relative)] {
+            assert_eq!(sign_ssh_advertisement(&proposal, ssh, key), Err(Error::Unauthorized));
+        }
+        let wire = proposal.to_wire(b"test").unwrap();
+        let grant = TrustedGrant::new(scope(), ACTOR.into(), KEY.into()).unwrap();
+        let current = State::new(scope(), 0, None).unwrap();
+        for (ssh, allowed, revoked) in [
+            (relative, absolute, None), (program, relative, None), (program, absolute, Some(relative)),
+        ] {
+            assert_eq!(verify_ssh_transition(&wire, &grant, &current, ssh, allowed, revoked), Err(Error::Unauthorized));
+        }
+        assert_eq!(Error::StaleTarget.to_string(), "Ref advertisement rejected: StaleTarget");
+    }
 }

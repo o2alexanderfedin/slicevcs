@@ -622,6 +622,52 @@ mod content_contract {
     #[cfg(unix)]
     #[test]
     fn slicefs_format_6() { slicefs_store(true, true, 6) }
+
+    // Content with a fault: the last byte of a block is lost, or no block is saved.
+    struct Broken(FakeContent, bool);
+    struct ShortReader(Box<dyn ContentReader>);
+    struct FullWriter;
+    impl Content for Broken {
+        fn writer(&self) -> Box<dyn ContentWriter + '_> {
+            if self.1 { Box::new(FullWriter) } else { self.0.writer() }
+        }
+        fn reader(&self, key: [u8; 33]) -> io::Result<Box<dyn ContentReader>> {
+            Ok(Box::new(ShortReader(self.0.reader(key)?)))
+        }
+        fn empty_key(&self) -> io::Result<[u8; 33]> { self.0.empty_key() }
+    }
+    impl ContentReader for ShortReader {
+        fn len(&self) -> u64 { self.0.len() + 1 }
+        fn read_at(&mut self, offset: u64, count: usize) -> io::Result<Vec<u8>> { self.0.read_at(offset, count) }
+    }
+    impl ContentWriter for FullWriter {
+        fn push(&mut self, _data: &[u8]) -> io::Result<()> { Err(io::Error::other("no space for content")) }
+        fn finish(self: Box<Self>) -> io::Result<[u8; 33]> { panic!("finished after a failed write") }
+    }
+    #[test]
+    fn lost_bytes_and_failed_writes_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = SliceBackend::with_content(dir.path(), false, Arc::new(Broken(FakeContent::default(), false)));
+        let id = write(&backend, b"abc");
+        let mut bytes = Vec::new();
+        let error = block_on(open(&backend, &id).unwrap().read_to_end(&mut bytes)).unwrap_err();
+        assert_eq!((error.kind(), error.to_string().as_str()), (io::ErrorKind::UnexpectedEof, "short SliceFS read"));
+        let dir = tempfile::tempdir().unwrap();
+        let backend = SliceBackend::with_content(dir.path(), false, Arc::new(Broken(FakeContent::default(), true)));
+        let mut input = futures::io::Cursor::new(b"abc");
+        let error = block_on(backend.write_file(RepoPath::root(), &mut input)).unwrap_err();
+        assert!(matches!(&error, BackendError::Other(e) if e.to_string() == "no space for content"), "{error:?}");
+    }
+
+    // Copy histories are not saved. A caller must see that, not an empty history.
+    #[test]
+    fn copy_history_is_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = SliceBackend::with_content(dir.path(), false, Arc::new(FakeContent::default()));
+        let id = CopyId::from_bytes(&[1; 64]);
+        assert!(matches!(block_on(backend.read_copy(&id)), Err(BackendError::Unsupported(_))));
+        assert!(matches!(block_on(backend.get_related_copies(&id)), Err(BackendError::Unsupported(_))));
+    }
 }
 
 // Copy records of merges, conflicts and limits, with content in memory.
@@ -728,5 +774,14 @@ mod rename_tests {
         };
         assert_eq!(result(3), ["x>y"]);
         assert!(result(Limits::default().depth + 1).is_empty());
+    }
+
+    #[test]
+    fn missing_tree_is_an_error_not_an_empty_list() {
+        let (_dir, backend) = repository();
+        let base = commit(&backend, &[], Merge::resolved(files(&backend, &[("f", "same")])));
+        let head = commit(&backend, &[&base], Merge::resolved(TreeId::from_bytes(&[9; 64])));
+        let stream = backend.get_copy_records(None, &base, &head).unwrap();
+        assert!(matches!(block_on(stream.try_collect::<Vec<_>>()), Err(BackendError::ObjectNotFound { .. })));
     }
 }

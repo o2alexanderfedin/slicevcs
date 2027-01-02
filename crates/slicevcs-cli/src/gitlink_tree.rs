@@ -251,4 +251,21 @@ mod tests {
         assert!(error.contains("unknown extended tree format"),"{error}");
         assert_eq!(fs::read(&path).unwrap(),bytes);
     }
+    #[test]
+    fn refuses_unknown_packed_value_and_endless_length(){
+        let tree=Tree::from_sorted_entries(vec![
+            (RepoPathComponentBuf::new("sub".to_owned()).unwrap(),TreeValue::GitSubmodule(CommitId::from_bytes(&[0x42;20]))),
+        ]);
+        let id=id_for(&tree);let valid=encode_packed(&tree).unwrap();
+        assert_eq!(decode_packed(&valid,&id).unwrap(),tree);
+        // The tag follows the entry count, the name length and the name.
+        let tag=PACKED_MAGIC.len()+1+1+"sub".len();
+        assert_eq!(valid[tag],4);
+        let mut unknown=valid;unknown[tag]=6;
+        let mut endless=PACKED_MAGIC.to_vec();endless.extend_from_slice(&[0x80;5]);
+        for (bytes,text) in [(unknown,"unknown packed binary tree value tag"),(endless,"invalid packed binary length")]{
+            let error=decode_packed(&bytes,&id).unwrap_err().to_string();
+            assert_eq!(error,text);
+        }
+    }
 }

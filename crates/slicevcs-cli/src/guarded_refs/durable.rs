@@ -354,4 +354,67 @@ mod tests {
         fs::write(&path, &valid).unwrap();
         assert!(reopen(root, 1).is_ok());
     }
+
+    fn keys(root: &Path) {
+        assert!(Command::new(SSH).args(["-q","-t","ed25519","-N","","-f"])
+            .arg(root.join("key")).status().unwrap().success());
+        let pubkey = fs::read_to_string(root.join("key.pub")).unwrap();
+        fs::write(root.join("allowed_signers"), format!("{ACTOR} {pubkey}")).unwrap();
+    }
+
+    #[test]
+    fn slot_keeps_the_kind_of_its_principal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        keys(root);
+        let alice = || PrincipalId::new("alice").unwrap();
+        for (kind, other) in [("service", Principal::Service(alice())), ("agent", Principal::Agent(alice()))] {
+            // Both principals have the grant, so only the slot can tell them apart.
+            let rules = [principal(), other.clone()].map(|p| Rule {
+                subject: Subject::Principal(p), scope: authorization_scope(&scope()),
+                action: Action::Publish, effect: Effect::Allow,
+            });
+            let authority = Arc::new(TenantAuthority::new(TENANT, epoch(1), Policy::new(rules, [])).unwrap());
+            let directory = root.join(kind);
+            let own = Session { tenant: TENANT, access: AccessContext { principal: other.clone(), generation: epoch(1) } };
+            let config = TrustConfig { principal: other, ..trust(root) };
+            let slot = DurableGuardedRef::initialize(directory.clone(), authority.clone(), scope(), config, &own).unwrap();
+            let path = directory.join(STATE);
+            let before = fs::read(&path).unwrap();
+            let record: Record = serde_json::from_slice(&before).unwrap();
+            assert_eq!((record.principal_kind.as_str(), record.principal_id.as_str()), (kind, "alice"));
+            assert_eq!(slot.checkpoint(&own).unwrap().sequence, 0);
+            assert_eq!(slot.checkpoint(&session(1)), Err(Rejected));
+            let foreign = Session { tenant: [7; 32], ..own };
+            assert_eq!(slot.checkpoint(&foreign), Err(Rejected));
+            assert!(DurableGuardedRef::open(directory, authority, scope(), trust(root), &session(1)).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn saved_proposal_must_match_its_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        keys(root);
+        let slot = DurableGuardedRef::initialize(root.join("slot"), authority(1), scope(), trust(root), &session(1)).unwrap();
+        signed(root, "first", 1, 1, None, Some([3;64]));
+        slot.accept(&session(1), &fs::read(root.join("first")).unwrap()).unwrap();
+        let path = root.join("slot").join(STATE);
+        let valid = fs::read(&path).unwrap();
+        // Both are correctly signed. One belongs to another policy generation,
+        // the other is a first proposal that expects an earlier target.
+        signed(root, "generation", 2, 1, None, Some([3;64]));
+        signed(root, "origin", 1, 1, Some([3;64]), Some([4;64]));
+        for name in ["generation", "origin"] {
+            let mut record: Record = serde_json::from_slice(&valid).unwrap();
+            record.wire = Some(fs::read(root.join(name)).unwrap());
+            let altered = serde_json::to_vec(&record).unwrap();
+            fs::write(&path, &altered).unwrap();
+            assert!(reopen(root, 1).is_err(), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), altered);
+        }
+        fs::write(&path, &valid).unwrap();
+        assert_eq!(reopen(root, 1).unwrap().checkpoint(&session(1)).unwrap().sequence, 1);
+    }
 }

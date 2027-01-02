@@ -233,4 +233,34 @@ mod tests{
         }
         assert!(PackedTrees::load(d.path()).is_ok());
     }
+    #[cfg(unix)]
+    #[test]
+    fn refuses_linked_files_and_ranges_outside_the_data(){
+        let d=tempfile::tempdir().unwrap();
+        let one=tree(1);
+        let id=PackedTrees::init(d.path()).unwrap().write(&one).unwrap();
+        for name in [INDEX,DATA]{
+            let path=d.path().join(name);let elsewhere=d.path().join("elsewhere");
+            fs::rename(&path,&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere,&path).unwrap();
+            let error=PackedTrees::load(d.path()).err().unwrap().to_string();
+            assert!(error.contains("tree arena index or data is not a regular file"),"{name}: {error}");
+            fs::rename(&elsewhere,&path).unwrap();
+        }
+        let path=d.path().join(INDEX);let valid=fs::read(&path).unwrap();
+        // The checksum is correct, so only the range is wrong: offset, length.
+        for range in [[0,1],[PACK_MAGIC.len() as u64,0],[PACK_MAGIC.len() as u64,MAX_TREE+1]]{
+            let mut record=[0u8;RECORD];
+            record[64..72].copy_from_slice(&range[0].to_le_bytes());
+            record[72..80].copy_from_slice(&range[1].to_le_bytes());
+            let digest=blake2b_hash(&record[..80]);record[80..].copy_from_slice(&digest[..16]);
+            let mut altered=MAGIC.to_vec();altered.extend_from_slice(&record);
+            fs::write(&path,&altered).unwrap();
+            let error=PackedTrees::load(d.path()).err().unwrap().to_string();
+            assert!(error.contains("invalid arena metadata range"),"{range:?}: {error}");
+            assert_eq!(fs::read(&path).unwrap(),altered);
+        }
+        fs::write(&path,&valid).unwrap();
+        assert_eq!(PackedTrees::load(d.path()).unwrap().read(&id).unwrap(),one);
+    }
 }
