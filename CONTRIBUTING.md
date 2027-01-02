@@ -20,10 +20,12 @@ workflow checks source/target routing using the event metadata and reports
 the `Validate GitFlow` job result. It does not check out pull request code,
 request a write token, or use secrets. External fork contributions should be
 reviewed and brought into an appropriate maintainer integration branch.
-GitFlow route checks and pull requests are required by project convention;
-server-side branch protection is not currently configured. The workflow is
-an advisory check, not tamper-proof enforcement against changes to the workflow
-itself. Product CI gates and any additional required tests remain separate
+A GitHub ruleset enforces this on `main` and `develop` for everyone, with no
+bypass: changes need a pull request with a merge commit and a passing
+`Validate GitFlow` check, and force pushes and deletion are blocked. Because of
+this, open a pull request instead of using `git flow ... finish`, which merges
+locally and cannot be pushed. The route check is not tamper-proof against
+changes to the workflow itself. Product CI gates and any additional required tests remain separate
 and must pass before merge. Do not include secrets, internal infrastructure logs or employer data.
 
 Release from a release branch after validation, tag the released commit,
