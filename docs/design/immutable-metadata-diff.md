@@ -53,7 +53,7 @@ Complete record:
 | `counts.entries_compared` | Folder entries compared |
 | `counts.equal_subtrees_skipped` | Subtrees that were equal and not read |
 | `counts.changes` | Number of change records |
-| `file_payload_reads` | `0`. This code reads no file content. The value is fixed, not measured |
+| `file_payload_reads` | How many times the command opened file content. It is counted, and it is `0`. See [Measured content reads](#measured-content-reads) |
 
 No raw object ID, symlink target or file byte is printed.
 
@@ -123,6 +123,80 @@ workspace and the published operations and commits must not change.
 
 The same script then compares `diff-revisions`, `diff` and `status` with
 `git diff -M100% --no-rename-empty` on the same files, in both directions.
+
+`tests/diff_reads.sh` counts content reads (see below).
+`tests/path_history.sh` checks the lists of [Path history](#path-history),
+for plain and packed trees.
+
+## Measured content reads
+
+Commit `a6047f90768934c8a09d86a7d9e180531a70a7d6`,
+[hosted run 53266275974](https://github.com/o2alexanderfedin/slicevcs/actions/runs/53266275974):
+optimized build, GitHub-hosted Ubuntu 24.04, plain trees, synthetic data.
+
+The repository has one folder with 10000 files of equal bytes and a chain of
+200 folders inside each other. Revision A is the start. B changes one file in
+the root. C has the same tree as B. D changes one file in the wide folder and
+one at the bottom of the chain. E, the working copy after D, moves one file.
+
+| Case | Command | Tree reads | Content reads |
+|------|---------|-----------:|--------------:|
+| The same revision | `diff-revisions A A` | 0 | 0 |
+| Two commits with the same tree | `diff-revisions B C` | 0 | 0 |
+| One root file changed, both large folders equal | `diff-revisions A B` | 2 | 0 |
+| A change in the wide folder and at the bottom of the chain | `diff-revisions B D` | 404 | 0 |
+| Clean working copy | `status` | not measured | 0 |
+| Two commits with the same tree | `diff --from B --to C` | not measured | 0 |
+| One moved file | `status` | not measured | 0 |
+| One moved file | `diff --summary` | not measured | 0 |
+| Positive control: one changed file | `diff --git --from A --to B` | not measured | 2 |
+
+`diff-revisions A B` skipped 2 equal subtrees. `diff-revisions B D` compared
+10204 entries and found both changes. The positive control shows that the
+counter works: a command that shows the old and the new content opens both.
+
+What is counted: each time the SliceVCS backend opens the content of a file.
+It is not a count of bytes. Not counted:
+
+- physical disk reads, and reads from a cache;
+- tree reads, except where the table gives them;
+- the files on disk that a working-copy snapshot reads;
+- the reads of `project-read` and of a mounted projection, which do not go
+  through this part of the backend.
+
+To check this, set `SLICEVCS_REPORT_CONTENT_READS=1`. A command then prints
+`slicevcs: content_reads=N` to stderr. This is a test aid. Without the
+variable, no command prints this line.
+
+These numbers say nothing about speed.
+
+## Path history
+
+`slicevcs log PATH` lists the commits that changed a path.
+`slicevcs log -r 'files("PATH")'` gives the same commits. A folder path lists
+the changes of every file below it.
+
+A commit is listed when the path in it differs from the path in the joined
+tree of its parents.
+
+| Listed | Not listed |
+|--------|------------|
+| An edit of a text or binary file | A commit that changed other files only |
+| A change of the executable bit | An empty commit |
+| The commit that added the path | A merge that only joins its parents |
+| The commit that removed it, also when the file is gone | |
+| A merge that changes the path itself | |
+| A commit that a rebase made conflicted on the path | |
+
+History does not follow renames
+([#101](https://github.com/o2alexanderfedin/slicevcs/issues/101)). The list
+of the old path ends at the rename commit. The list of the new path starts at
+it, and `log --summary NEW` shows that commit as `R {old => new}`.
+
+`log` saves staged edits in a writable projection, as every command does
+except `status` and `diff` (read in the code, not tested with `log`). If a
+parent is conflicted on the path, `log PATH` can read file content to compare
+(read in the code, not measured).
 
 ## Measured qualification (2026-12-29)
 
