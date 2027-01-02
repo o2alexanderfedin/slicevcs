@@ -5,16 +5,16 @@ milestone_name: Local merge and recovery
 current_phase: 2
 current_phase_name: Status and diff
 status: executing
-stopped_at: Completed 02-01-PLAN.md
-last_updated: "2027-01-02T05:02:17.174Z"
+stopped_at: Completed 02-02-PLAN.md
+last_updated: "2027-01-02T05:51:25.500Z"
 last_activity: 2027-01-01
 last_activity_desc: Phase 2 execution started
-state_head: f0ff023a84dd55e86189e5fb24a86c88d68f3673
+state_head: e6a1bb2bc051ad66aa323593b335f48e0e435745
 progress:
   total_phases: 7
   completed_phases: 2
   total_plans: 11
-  completed_plans: 8
+  completed_plans: 9
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2027-01-01)
 ## Current Position
 
 Phase: 2 (Status and diff) — EXECUTING
-Plan: 2 of 4
+Plan: 3 of 4
 Status: Ready to execute
 Last activity: 2027-01-01 — Phase 2 execution started
 
@@ -63,6 +63,7 @@ Progress: [██░░░░░░░░] 17%
 | Phase 01 P06 | 15 min | 2 tasks | 1 files |
 | Phase 01 P07 | 11 min | 2 tasks | 2 files |
 | Phase 02 P01 | 38 min | 3 tasks | 11 files |
+| Phase 02 P02 | 39 min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -88,6 +89,8 @@ Recent decisions affecting current work:
 - [Phase 01]: The Migration and Rollback text for each saved format is accepted by the user (2027-01-01)
 - [Phase 02]: The type of working copy decides the staged view of status and diff, not what is staged at that time
 - [Phase 02]: diff -r asks for copy records only if the commit pairs match the trees that it shows
+- [Phase 02]: Renames are computed on each read from content IDs; the empty content ID comes from put_all of no bytes into a chunk store in RAM
+- [Phase 02]: A merge pairs renames only among changes that every parent has, so no removed path is hidden
 
 ### Pending Todos
 
@@ -111,6 +114,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-02T05:02:16.908Z
-Stopped at: Completed 02-01-PLAN.md
+Last session: 2027-01-02T05:51:25.266Z
+Stopped at: Completed 02-02-PLAN.md
 Resume file: None

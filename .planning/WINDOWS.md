@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 1
+open_count: 0
 waived_count: 0
-fixed_count: 0
+fixed_count: 1
 total_count: 1
-last_updated: 2027-01-02T05:05:59.213Z
+last_updated: 2027-01-02T05:50:37.308Z
 ---
 
 # Broken Windows Ledger
@@ -15,7 +15,7 @@ last_updated: 2027-01-02T05:05:59.213Z
 
 | id | phase | kind | file | line | description | status | reason | recorded_at | resolved_at |
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
-| 1 | 02 | stub | patches/jj-native-ignore.patch |  | WorkingCopy::tree_copy_records returns no records until plan 02-02 | open |  | 2027-01-02T05:05:59.213Z |  |
+| 1 | 02 | stub | patches/jj-native-ignore.patch |  | WorkingCopy::tree_copy_records returns no records until plan 02-02 | fixed |  | 2027-01-02T05:05:59.213Z | 2027-01-02T05:50:37.308Z |
 
 ````json
 [
@@ -26,10 +26,10 @@ last_updated: 2027-01-02T05:05:59.213Z
     "file": "patches/jj-native-ignore.patch",
     "line": null,
     "description": "WorkingCopy::tree_copy_records returns no records until plan 02-02",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2027-01-02T05:05:59.213Z",
-    "resolved_at": null,
+    "resolved_at": "2027-01-02T05:50:37.308Z",
     "milestone": "v0.4.0"
   }
 ]
